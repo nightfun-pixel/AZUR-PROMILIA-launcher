@@ -142,10 +142,17 @@ void App::RefreshState() {
         view_.feedChecking = false;
         view_.patchAvailable = false;
         view_.noPatch = false;
+        view_.gameOutdated = false;
+        view_.latestAvailableRevision.clear();
+        view_.downloadSizeBytes = 0;
         view_.requiredRevision.clear();
         view_.latestPatch.clear();
     }
     view_.resourceRevision = revision;
+    view_.packageRevisions.clear();
+    if (local.valid) {
+        for (const auto& [pkg, rev] : local.packageRevisions) view_.packageRevisions.emplace_back(pkg, rev);
+    }
     // An unreadable tree keeps the generic "revision unknown" text; a readable tree with no delta
     // manifest is a client that has not downloaded its resources yet.
     view_.resourcesDownloaded = !local.valid || local.resourcesDownloaded;
@@ -158,7 +165,9 @@ void App::RefreshState() {
     view_.launcherVersion = kBluewardVersionW;
     view_.video = config_.video;
     view_.checkUpdates = config_.checkUpdates;
-    view_.telegram = TelegramEnabled(config_.telegramUrl) ? Widen(config_.telegramUrl) : std::wstring();
+    view_.telegram = TelegramEnabled(config_.telegramUrl) ? Widen(config_.telegramUrl) : L"https://t.me/nightwave_ru";
+    view_.gameRunning = IsProcessRunning(kGameExe);
+    view_.yostarRunning = IsProcessRunning(kGameLauncherExe);
     const LocalGate gate = EvaluateLocalState(config_.gamePath, stateDir_);
     view_.localState = gate.state;
     view_.canInstall = gate.canInstall && !view_.noPatch && !(view_.feedChecked && !view_.patchAvailable);
@@ -203,26 +212,63 @@ void App::ClearError() {
 }
 
 void App::PollProgress() {
+    const unsigned long long nowMs = GetTickCount64();
+    if (!view_.feedback.empty() && feedbackUntil_ != 0 && nowMs >= feedbackUntil_) {
+        view_.feedback.clear();
+        feedbackUntil_ = 0;
+        if (window_) window_->Invalidate();
+    }
     if (!busy_) return;
     if (cancel_.load()) {
         view_.status = L"Отмена…";
+        view_.indeterminate = true;
         return;
     }
     const int phase = phase_.load();
+    const int stage = stage_.load();
     const unsigned long long done = done_.load(), total = total_.load();
+    view_.stageIndex = std::clamp(stage, 0, 3);
+
+    if (phase != lastPhaseSeen_ || done < lastSampleDone_) {
+        lastPhaseSeen_ = phase;
+        lastSampleDone_ = done;
+        lastSampleTick_ = nowMs;
+        lastMetricsTick_ = 0;
+        speedEmaBps_ = 0.0;
+    }
+    const unsigned long long dtSample = nowMs - lastSampleTick_;
+    if (phase == static_cast<int>(InstallPhase::Downloading) && done > lastSampleDone_ && dtSample >= 250) {
+        const double inst = static_cast<double>(done - lastSampleDone_) * 1000.0 / static_cast<double>(dtSample);
+        speedEmaBps_ = speedEmaBps_ <= 0.0 ? inst : (0.3 * inst + 0.7 * speedEmaBps_);
+        lastSampleDone_ = done;
+        lastSampleTick_ = nowMs;
+    }
+
     if (view_.job == ui::Job::Installing || view_.job == ui::Job::Checking) {
         view_.progress = total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0;
-        if (lastAction_ == ui::Action::Repair)
+        view_.indeterminate = total == 0;
+        std::wstring note;
+        {
+            std::lock_guard lock(progressLock_);
+            note = repairNote_;
+        }
+        view_.stageNote = note;
+        if (!note.empty()) {
+            view_.status = note;
+        } else if (lastAction_ == ui::Action::Repair || lastAction_ == ui::Action::RepairAndInstall) {
             view_.status = msg::FromUtf8(phase == static_cast<int>(InstallPhase::Verifying) ? msg::kRepairVerifying
                                                                                             : msg::kRepairing);
-        else
+        } else {
             view_.status = PhaseStatus(phase);
+        }
         if (phase == static_cast<int>(InstallPhase::Downloading) || phase == static_cast<int>(InstallPhase::Verifying) ||
             (total > 0 && (phase == static_cast<int>(InstallPhase::Extracting) || phase == static_cast<int>(InstallPhase::Installing)))) {
             view_.status += L" " + ui::FormatPercent(view_.progress);
         }
     } else if (view_.job == ui::Job::Updating) {
         view_.progress = total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0;
+        view_.indeterminate = total == 0;
+        view_.stageNote.clear();
         switch (static_cast<InstallPhase>(phase)) {
             case InstallPhase::Downloading:
                 view_.status = msg::FromUtf8(msg::kSelfDownloading) + L" " + ui::FormatPercent(view_.progress);
@@ -234,7 +280,67 @@ void App::PollProgress() {
                 view_.status = msg::FromUtf8(msg::kSelfChecking);
                 break;
         }
+    } else {
+        view_.progress = 0.0;
+        view_.indeterminate = true;
+        view_.stageNote.clear();
     }
+
+    if (lastMetricsTick_ == 0 || nowMs - lastMetricsTick_ >= 400 || (total > 0 && done >= total)) {
+        lastMetricsTick_ = nowMs;
+        if (total > 0) {
+            if (phase == static_cast<int>(InstallPhase::Downloading)) {
+                view_.metricsLeft = ui::FormatBytes(done) + L" из " + ui::FormatBytes(total);
+            } else if (phase == static_cast<int>(InstallPhase::Verifying)) {
+                view_.metricsLeft = L"Проверено " + ui::FormatBytes(done) + L" из " + ui::FormatBytes(total);
+            } else {
+                view_.metricsLeft = L"Обработано " + ui::FormatBytes(done) + L" из " + ui::FormatBytes(total);
+            }
+        } else {
+            view_.metricsLeft = L"Подготовка операции…";
+        }
+        if (phase == static_cast<int>(InstallPhase::Downloading) && speedEmaBps_ > 1024.0) {
+            std::wstring right = ui::FormatSpeed(speedEmaBps_);
+            if (total > done) {
+                const double eta = static_cast<double>(total - done) / speedEmaBps_;
+                right += L" · " + ui::FormatEta(eta);
+            }
+            view_.metricsRight = right;
+        } else {
+            view_.metricsRight.clear();
+        }
+    }
+}
+
+void App::PollProcesses() {
+    const bool g = view_.hasGame && IsProcessRunning(kGameExe);
+    const bool y = IsProcessRunning(kGameLauncherExe);
+    if (g != view_.gameRunning || y != view_.yostarRunning) {
+        view_.gameRunning = g;
+        view_.yostarRunning = y;
+        if (window_) window_->Invalidate();
+    }
+}
+
+void App::SetFeedback(const std::wstring& text) {
+    view_.feedback = text;
+    feedbackUntil_ = GetTickCount64() + 2600ull;
+    if (window_) window_->Invalidate();
+}
+
+void App::SetShootOperationDemo() {
+    view_.page = ui::Page::Main;
+    view_.hasGame = true;
+    view_.gameVersion = L"1.0.2";
+    view_.resourceRevision = L"35381908";
+    view_.job = ui::Job::Installing;
+    view_.progress = 0.42;
+    view_.indeterminate = false;
+    view_.stageIndex = 1;
+    view_.status = L"Скачиваем патч… 42 %";
+    view_.stageNote = L"Загрузка delta-архива v2";
+    view_.metricsLeft = L"76.4 МБ из 182.1 МБ";
+    view_.metricsRight = L"24.6 МБ/с · ~4 сек";
 }
 
 void App::TakeJobResult(JobResult* result) {
@@ -245,10 +351,29 @@ void App::TakeJobResult(JobResult* result) {
     cancel_ = false;
     view_.job = ui::Job::None;
     view_.progress = 0.0;
+    view_.indeterminate = false;
+    view_.stageIndex = 0;
+    view_.metricsLeft.clear();
+    view_.metricsRight.clear();
+    lastPhaseSeen_ = -1;
+    speedEmaBps_ = 0.0;
+    {
+        std::lock_guard lock(progressLock_);
+        repairNote_.clear();
+    }
+    view_.stageNote.clear();
+    view_.repairTotal = result->repairTotal;
+    view_.repairLocal = result->repairLocal;
+    view_.repairRemote = result->repairRemote;
+    view_.repairUnfixable = result->repairUnfixable;
+    view_.repairRemoteBytes = result->repairRemoteBytes;
     if (result->noPatch) {
         view_.feedChecked = true;
         view_.patchAvailable = false;
         view_.noPatch = true;
+        view_.gameOutdated = result->gameOutdated;
+        view_.latestAvailableRevision = result->latestAvailableRevision;
+        view_.downloadSizeBytes = 0;
         view_.canInstall = false;
         view_.requiredRevision.clear();
         view_.latestPatch.clear();
@@ -306,8 +431,12 @@ void App::TakeCheckResult() {
         if (checkFeed_.status == FeedStatus::Available) {
             view_.patchAvailable = true;
             view_.noPatch = false;
+            view_.gameOutdated = false;
+            view_.latestAvailableRevision.clear();
             view_.requiredRevision = Widen(checkFeed_.patchManifest.patch.resourceRevision);
             view_.latestPatch = Widen(checkFeed_.patchManifest.patch.version);
+            view_.downloadSizeBytes = checkFeed_.patchManifest.patch.size;
+            view_.targetCount = static_cast<int>(checkFeed_.patchManifest.patch.files.size());
             view_.canInstall = view_.localState == LocalState::Ready || view_.localState == LocalState::Installed;
             if (view_.installed)
                 view_.updateAvailable =
@@ -315,6 +444,9 @@ void App::TakeCheckResult() {
         } else {
             view_.patchAvailable = false;
             view_.noPatch = true;
+            view_.gameOutdated = checkFeed_.gameOutdated;
+            view_.latestAvailableRevision = Widen(checkFeed_.latestAvailableRevision);
+            view_.downloadSizeBytes = 0;
             view_.canInstall = false;
             view_.requiredRevision.clear();
             view_.latestPatch.clear();
@@ -357,6 +489,7 @@ void App::StartInstall() {
     busy_ = true;
     cancel_ = false;
     phase_ = static_cast<int>(InstallPhase::Checking);
+    stage_ = 0;
     done_ = 0;
     total_ = 0;
     view_.job = ui::Job::Checking;
@@ -384,6 +517,8 @@ void App::StartInstall() {
             } else if (feedStatus == FeedStatus::NoPatch) {
                 ok = true;
                 result->noPatch = true;
+                result->gameOutdated = feed.gameOutdated;
+                result->latestAvailableRevision = Widen(feed.latestAvailableRevision);
                 message = msg::NoPatch(Widen(feed.localRevision));
             } else {
                 const Manifest& manifest = feed.patchManifest;
@@ -396,75 +531,128 @@ void App::StartInstall() {
                 } else if (!CheckGameRevision(plan, message, &code)) {
                     result->code = code;
                 } else {
-                    std::wstring detail;
-                    bool managed = false;
-                    const GateResult gate = CheckBefore(plan, stateDir_, detail, &code, &managed);
-                    if (gate == GateResult::AlreadyInstalled) {
+                    const GateSummary summary = CheckBeforeDetailed(plan, stateDir_);
+                    if (summary.result == GateResult::AlreadyInstalled) {
                         ok = true;
                         message = msg::FromUtf8(msg::kAlreadyInstalled);
-                    } else if (gate == GateResult::NeedsRestore) {
-                        result->code = code.empty() ? "E_VERSION_BEFORE" : code;
-                        message = detail;
-                    } else if (gate != GateResult::Ok) {
+                    } else if (summary.result == GateResult::NeedsRestore &&
+                               (summary.nonRepairableCount > 0 || summary.missingCount > 0 ||
+                                (summary.localBackupCount == 0 && summary.remoteRepairableCount == 0))) {
+                        result->repairTotal = summary.localBackupCount + summary.remoteRepairableCount + summary.nonRepairableCount;
+                        result->repairLocal = summary.localBackupCount;
+                        result->repairRemote = summary.remoteRepairableCount;
+                        result->repairUnfixable = summary.nonRepairableCount + summary.missingCount;
+                        result->repairRemoteBytes = summary.remoteRepairBytes;
+                        result->code = summary.code.empty() ? "E_VERSION_BEFORE" : summary.code;
+                        message = summary.detail;
+                    } else if (summary.result != GateResult::Ok && summary.result != GateResult::NeedsRestore) {
                         result->code = "E_VERSION_BEFORE";
-                        // CheckGameRevision already refused a real mismatch above; a missing file
-                        // on this revision must not repeat the game-update sentence.
-                        message = gate == GateResult::Missing ? detail : GateMessage(plan, detail);
-                    } else if (plan.deltaArchive && managed && !SelectFullPatch(plan, error)) {
-                        result->code = "E_MANIFEST_SCHEMA";
-                        message = L"Манифест не предлагает полный архив для обновления: " + Widen(error);
-                    } else if (GameProcessesRunning(IsProcessRunning)) {
-                        result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
-                        message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
+                        message = summary.result == GateResult::Missing ? summary.detail : GateMessage(plan, summary.detail);
                     } else {
-                        phase_ = static_cast<int>(InstallPhase::Downloading);
-                        const std::wstring sha12 = Widen(plan.zipSha256.substr(0, 12));
-                        const std::wstring zip = downloadsDir_ + L"\\patch-" + Widen(plan.resourceRevision) + L"-" + sha12 + L".zip";
-                        bool zipReady = false;
-                        std::string existingHash;
-                        if (FileExists(zip) && FileSize(zip) == plan.zipSize && Sha256File(zip, existingHash) && existingHash == plan.zipSha256)
-                            zipReady = true;
-                        if (!zipReady) {
-                            const std::wstring part = zip + L".part";
-                            DownloadResult download = DownloadToPart(
-                                http, plan.archiveUrl, part, plan.zipSize, plan.zipSha256,
-                                [this](const char* progressPhase, std::uint64_t done, std::uint64_t total) {
-                                    phase_ = std::strcmp(progressPhase, "verifying") == 0
-                                                 ? static_cast<int>(InstallPhase::Verifying)
-                                                 : static_cast<int>(InstallPhase::Downloading);
+                        std::wstring batchNote;
+                        bool proceed = true;
+                        if (summary.result == GateResult::NeedsRestore) {
+                            // Repair all locally-recoverable and remote-repairable files in one pass first.
+                            BatchRepairReport rep;
+                            std::string repCode;
+                            const BatchRepairProgressFn bprog = [this](int idx, int tot, const std::wstring& base, bool local,
+                                                                       const char* ph, std::uint64_t done, std::uint64_t total) {
+                                stage_ = local ? 0 : 1;
+                                phase_ = std::strcmp(ph, "verifying") == 0 ? static_cast<int>(InstallPhase::Verifying)
+                                                                           : static_cast<int>(InstallPhase::Downloading);
+                                done_ = done;
+                                total_ = total;
+                                {
+                                    std::lock_guard lock(progressLock_);
+                                    repairNote_ = msg::RepairBatchPhase(idx, tot, base, local);
+                                }
+                                return !cancel_.load();
+                            };
+                            if (!RepairBatch(plan, summary, stateDir_, backupsDir_, http, bprog, cancel_, rep, batchNote, &repCode)) {
+                                proceed = false;
+                                result->code = repCode;
+                                result->repairTotal = summary.localBackupCount + summary.remoteRepairableCount + summary.nonRepairableCount;
+                                result->repairLocal = summary.localBackupCount;
+                                result->repairRemote = summary.remoteRepairableCount;
+                                result->repairUnfixable = summary.nonRepairableCount + summary.missingCount;
+                                result->repairRemoteBytes = summary.remoteRepairBytes;
+                                message = batchNote;
+                            } else {
+                                std::lock_guard lock(progressLock_);
+                                repairNote_.clear();
+                            }
+                        }
+                        if (proceed && plan.deltaArchive && summary.usedManaged && !SelectFullPatch(plan, error)) {
+                            proceed = false;
+                            result->code = "E_MANIFEST_SCHEMA";
+                            message = L"Манифест не предлагает полный архив для обновления: " + Widen(error);
+                        } else if (proceed && GameProcessesRunning(IsProcessRunning)) {
+                            proceed = false;
+                            result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
+                            message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
+                        }
+                        if (proceed) {
+                            phase_ = static_cast<int>(InstallPhase::Downloading);
+                            stage_ = 1;
+                            const std::wstring sha12 = Widen(plan.zipSha256.substr(0, 12));
+                            const std::wstring zip = downloadsDir_ + L"\\patch-" + Widen(plan.resourceRevision) + L"-" + sha12 + L".zip";
+                            bool zipReady = false;
+                            std::string existingHash;
+                            if (FileExists(zip) && FileSize(zip) == plan.zipSize && Sha256File(zip, existingHash) && existingHash == plan.zipSha256)
+                                zipReady = true;
+                            if (!zipReady) {
+                                const std::wstring part = zip + L".part";
+                                DownloadResult download = DownloadToPart(
+                                    http, plan.archiveUrl, part, plan.zipSize, plan.zipSha256,
+                                    [this](const char* progressPhase, std::uint64_t done, std::uint64_t total) {
+                                        stage_ = 1;
+                                        phase_ = std::strcmp(progressPhase, "verifying") == 0
+                                                     ? static_cast<int>(InstallPhase::Verifying)
+                                                     : static_cast<int>(InstallPhase::Downloading);
+                                        done_ = done;
+                                        total_ = total;
+                                        return !cancel_.load();
+                                    },
+                                    cancel_);
+                                if (!download.ok) {
+                                    result->code = download.cancelled ? "" : "E_DOWNLOAD";
+                                    message = download.cancelled ? L"Загрузка отменена." : L"Не удалось скачать перевод: " + Widen(download.error);
+                                } else {
+                                    RemoveFile(zip);
+                                    if (!MoveFileExW(part.c_str(), zip.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                                        result->code = "E_DOWNLOAD";
+                                        message = L"Не удалось сохранить архив перевода.";
+                                    } else {
+                                        zipReady = true;
+                                    }
+                                }
+                            }
+                            if (zipReady) {
+                                const std::wstring staging = stagingDir_ + L"\\" + Widen(plan.resourceRevision) + L"-" +
+                                                             Widen(plan.patchVersion) + L"-" + sha12;
+                                InstallOptions options;
+                                options.gameRunning = [] { return GameProcessesRunning(IsProcessRunning); };
+                                options.phase = [this](InstallPhase installPhase) {
+                                    phase_ = static_cast<int>(installPhase);
+                                    if (installPhase == InstallPhase::Extracting || installPhase == InstallPhase::Verifying) {
+                                        stage_ = 2;
+                                    } else if (installPhase == InstallPhase::Installing || installPhase == InstallPhase::Done) {
+                                        stage_ = 3;
+                                    }
+                                };
+                                options.progress = [this](const char*, std::uint64_t done, std::uint64_t total) {
                                     done_ = done;
                                     total_ = total;
                                     return !cancel_.load();
-                                },
-                                cancel_);
-                            if (!download.ok) {
-                                result->code = download.cancelled ? "" : "E_DOWNLOAD";
-                                message = download.cancelled ? L"Загрузка отменена." : L"Не удалось скачать перевод: " + Widen(download.error);
-                            } else {
-                                RemoveFile(zip);
-                                if (!MoveFileExW(part.c_str(), zip.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                                    result->code = "E_DOWNLOAD";
-                                    message = L"Не удалось сохранить архив перевода.";
-                                } else {
-                                    zipReady = true;
+                                };
+                                options.cancel = &cancel_;
+                                InstallReport report;
+                                ok = ApplyInstall(plan, zip, staging, stateDir_, backupsDir_, options, report, message);
+                                result->code = report.code;
+                                if (ok && !batchNote.empty()) {
+                                    message = batchNote + L" " + message;
                                 }
                             }
-                        }
-                        if (zipReady) {
-                            const std::wstring staging = stagingDir_ + L"\\" + Widen(plan.resourceRevision) + L"-" +
-                                                         Widen(plan.patchVersion) + L"-" + sha12;
-                            InstallOptions options;
-                            options.gameRunning = [] { return GameProcessesRunning(IsProcessRunning); };
-                            options.phase = [this](InstallPhase installPhase) { phase_ = static_cast<int>(installPhase); };
-                            options.progress = [this](const char*, std::uint64_t done, std::uint64_t total) {
-                                done_ = done;
-                                total_ = total;
-                                return !cancel_.load();
-                            };
-                            options.cancel = &cancel_;
-                            InstallReport report;
-                            ok = ApplyInstall(plan, zip, staging, stateDir_, backupsDir_, options, report, message);
-                            result->code = report.code;
                         }
                     }
                 }
@@ -483,9 +671,13 @@ void App::StartInstall() {
     if (window_) window_->Invalidate();
 }
 
-void App::StartRepair() {
+void App::StartRepair() { StartRepairJob(false); }
+
+void App::StartRepairAndInstall() { StartRepairJob(true); }
+
+void App::StartRepairJob(bool installAfter) {
     if (busy_) return;
-    lastAction_ = ui::Action::Repair;
+    lastAction_ = installAfter ? ui::Action::RepairAndInstall : ui::Action::Repair;
     if (!IsGameDir(config_.gamePath)) {
         lastFailedAction_ = lastAction_;
         SetError(msg::FromUtf8(msg::kGameInvalid));
@@ -498,10 +690,18 @@ void App::StartRepair() {
         if (window_) window_->Invalidate();
         return;
     }
+    if (installAfter) {
+        // One-click repair + install routes straight through StartInstall(), which now performs
+        // CheckBeforeDetailed -> RepairBatch -> ApplyInstall automatically without duplicate code.
+        StartInstall();
+        lastAction_ = ui::Action::RepairAndInstall;
+        return;
+    }
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
     phase_ = static_cast<int>(InstallPhase::Checking);
+    stage_ = 0;
     done_ = 0;
     total_ = 0;
     view_.job = ui::Job::Checking;
@@ -528,6 +728,9 @@ void App::StartRepair() {
                 message = L"Не удалось получить список обновлений: " + Widen(error);
             } else if (feedStatus == FeedStatus::NoPatch) {
                 result->code = "E_REPAIR_NONE";
+                result->noPatch = true;
+                result->gameOutdated = feed.gameOutdated;
+                result->latestAvailableRevision = Widen(feed.latestAvailableRevision);
                 message = msg::NoPatch(Widen(feed.localRevision));
             } else {
                 InstallPlan plan;
@@ -539,41 +742,41 @@ void App::StartRepair() {
                 } else if (!CheckGameRevision(plan, message, &code)) {
                     result->code = code;
                 } else {
-                    std::wstring detail;
-                    std::vector<TargetState> states;
-                    const GateResult gate = CheckBefore(plan, stateDir_, detail, &code, nullptr, &states);
-                    if (gate == GateResult::AlreadyInstalled) {
+                    const GateSummary summary = CheckBeforeDetailed(plan, stateDir_);
+                    if (summary.result == GateResult::AlreadyInstalled) {
                         ok = true;
                         message = msg::FromUtf8(msg::kAlreadyInstalled);
-                    } else if (gate == GateResult::Ok) {
+                    } else if (summary.result == GateResult::Ok) {
                         ok = true;
                         message = L"Файлы игры не требуют восстановления.";
+                    } else if (summary.localBackupCount == 0 && summary.remoteRepairableCount == 0) {
+                        result->code = "E_REPAIR_NONE";
+                        message = summary.detail;
+                    } else if (GameProcessesRunning(IsProcessRunning)) {
+                        result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
+                        message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
                     } else {
-                        const ResolvedFile* target = nullptr;
-                        for (std::size_t i = 0; i < states.size() && i < plan.files.size(); ++i) {
-                            if (states[i] == TargetState::Unknown) {
-                                target = &plan.files[i];
-                                break;
+                        BatchRepairReport rep;
+                        const BatchRepairProgressFn progress = [this](int idx, int tot, const std::wstring& base, bool local,
+                                                                      const char* ph, std::uint64_t done, std::uint64_t total) {
+                            stage_ = local ? 0 : 1;
+                            phase_ = std::strcmp(ph, "verifying") == 0 ? static_cast<int>(InstallPhase::Verifying)
+                                                                       : static_cast<int>(InstallPhase::Downloading);
+                            done_ = done;
+                            total_ = total;
+                            {
+                                std::lock_guard lock(progressLock_);
+                                repairNote_ = msg::RepairBatchPhase(idx, tot, base, local);
                             }
-                        }
-                        if (!target || !FindRepair(plan, target->source)) {
-                            result->code = "E_REPAIR_NONE";
-                            message = detail;
-                        } else if (GameProcessesRunning(IsProcessRunning)) {
-                            result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
-                            message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
-                        } else {
-                            const ProgressFn progress = [this](const char* progressPhase, std::uint64_t done, std::uint64_t total) {
-                                phase_ = std::strcmp(progressPhase, "verifying") == 0
-                                             ? static_cast<int>(InstallPhase::Verifying)
-                                             : static_cast<int>(InstallPhase::Downloading);
-                                done_ = done;
-                                total_ = total;
-                                return !cancel_.load();
-                            };
-                            ok = RepairFile(plan, *target, stateDir_, backupsDir_, http, progress, cancel_, message, &code);
-                            result->code = code;
-                        }
+                            return !cancel_.load();
+                        };
+                        ok = RepairBatch(plan, summary, stateDir_, backupsDir_, http, progress, cancel_, rep, message, &code);
+                        result->code = code;
+                        result->repairTotal = summary.localBackupCount + summary.remoteRepairableCount + summary.nonRepairableCount;
+                        result->repairLocal = summary.localBackupCount;
+                        result->repairRemote = summary.remoteRepairableCount;
+                        result->repairUnfixable = summary.nonRepairableCount + summary.missingCount;
+                        result->repairRemoteBytes = summary.remoteRepairBytes;
                     }
                 }
             }
@@ -603,6 +806,9 @@ void App::StartRestore() {
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
+    stage_ = 0;
+    done_ = 0;
+    total_ = 0;
     view_.job = ui::Job::Restoring;
     view_.status = ui::ActionStatus(ui::Action::Restore);
     view_.progress = 0.0;
@@ -638,6 +844,9 @@ void App::StartRestorePrevious() {
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
+    stage_ = 0;
+    done_ = 0;
+    total_ = 0;
     view_.job = ui::Job::Restoring;
     view_.status = ui::ActionStatus(ui::Action::Previous);
     view_.progress = 0.0;
@@ -669,6 +878,9 @@ void App::RecoverUnfinished() {
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
+    stage_ = 0;
+    done_ = 0;
+    total_ = 0;
     view_.job = ui::Job::Restoring;
     view_.status = ui::ActionStatus(ui::Action::Recover);
     ClearError();
@@ -706,6 +918,9 @@ void App::StartLauncherJob(bool restore) {
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
+    stage_ = 0;
+    done_ = 0;
+    total_ = 0;
     view_.job = ui::Job::Launcher;
     view_.status = restore ? msg::FromUtf8(msg::kLauncherRestoring) : ui::ActionStatus(ui::Action::Launcher);
     view_.progress = 0.0;
@@ -748,6 +963,7 @@ void App::StartSelfUpdate() {
     busy_ = true;
     cancel_ = false;
     phase_ = static_cast<int>(InstallPhase::Checking);
+    stage_ = 0;
     done_ = 0;
     total_ = 0;
     view_.job = ui::Job::Updating;
@@ -783,8 +999,9 @@ void App::StartSelfUpdate() {
             const bool downloaded = DownloadUpdate(
                 info, UpdateDir(), http,
                 [this](const char* progressPhase, std::uint64_t done, std::uint64_t total) {
-                    phase_ = std::strcmp(progressPhase, "verifying") == 0 ? static_cast<int>(InstallPhase::Verifying)
-                                                                          : static_cast<int>(InstallPhase::Downloading);
+                    const bool ver = std::strcmp(progressPhase, "verifying") == 0;
+                    stage_ = ver ? 2 : 1;
+                    phase_ = ver ? static_cast<int>(InstallPhase::Verifying) : static_cast<int>(InstallPhase::Downloading);
                     done_ = done;
                     total_ = total;
                     return !cancel_.load();
@@ -884,7 +1101,9 @@ void App::RetryLastAction() {
         case ui::Action::SelfUpdate: StartSelfUpdate(); break;
         case ui::Action::CheckFeed: CheckFeed(true); break;
         case ui::Action::Play: StartGame(); break;
+        case ui::Action::OpenYostar: LaunchYostar(); break;
         case ui::Action::Repair: StartRepair(); break;
+        case ui::Action::RepairAndInstall:
         case ui::Action::Install:
         case ui::Action::None: StartInstall(); break;
     }
@@ -901,6 +1120,9 @@ void App::SetGamePath(const std::wstring& path) {
     view_.feedChecking = false;
     view_.patchAvailable = false;
     view_.noPatch = false;
+    view_.gameOutdated = false;
+    view_.latestAvailableRevision.clear();
+    view_.downloadSizeBytes = 0;
     view_.requiredRevision.clear();
     view_.latestPatch.clear();
     view_.updateAvailable = false;
@@ -908,6 +1130,7 @@ void App::SetGamePath(const std::wstring& path) {
     SaveSettings();
     RefreshState();
     LogInfo(L"папка игры: " + path);
+    if (IsGameDir(path)) CheckFeed(false);
     if (window_) window_->Invalidate();
 }
 
@@ -982,14 +1205,52 @@ void App::StartGame() {
     if (window_) window_->Invalidate();
 }
 
+void App::LaunchYostar() {
+    if (busy_) return;
+    lastAction_ = ui::Action::OpenYostar;
+    if (!view_.launcherFound || launcher_.dir.empty()) {
+        lastFailedAction_ = lastAction_;
+        SetError(msg::FromUtf8(msg::kLauncherNotFound));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    const std::wstring exe = launcher_.dir + L"\\" + kGameLauncherExe;
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        lastFailedAction_ = lastAction_;
+        SetError(msg::FromUtf8(msg::kLauncherNotFound));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    ClearError();
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = L"open";
+    info.lpFile = exe.c_str();
+    info.lpDirectory = launcher_.dir.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&info)) {
+        lastFailedAction_ = lastAction_;
+        SetError(L"Не удалось запустить лаунчер Yostar.");
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (info.hProcess) CloseHandle(info.hProcess);
+    view_.yostarRunning = true;
+    SetFeedback(L"Лаунчер Yostar запущен — обновите игру и закройте его.");
+    lastFailedAction_ = ui::Action::None;
+    LogInfo(L"запуск лаунчера Yostar: " + exe);
+    if (window_) window_->Invalidate();
+}
+
 void App::OpenLog() {
     if (FileExists(logPath_)) OpenFolderSelect(logPath_);
     else OpenFolderSelect(logsDir_);
 }
 
 void App::OpenUrl(const std::wstring& url) {
-    if (!TelegramEnabled(Narrow(url))) {
-        LogWarn(L"ссылка Telegram отклонена: " + url);
+    if (!IsAllowedExternalUrl(Narrow(url))) {
+        LogWarn(L"внешняя ссылка отклонена: " + url);
         return;
     }
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);

@@ -2,15 +2,15 @@
 
 # BLUEWARD
 
-BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 64 resource files inside the game (5 to 16 in the schema 1 compatibility document) with a Russian translation archive published in this repository's releases, puts the original files back on demand, and can return to the translation version it replaced. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
+BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 600 resource files inside the game (5 to 16 in the schema 1 compatibility document, 64 in the current 35381908 release) with a Russian translation archive published in this repository's releases, puts the original files back on demand, and can return to the translation version it replaced. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
 
-Product version `0.1.15`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
+Product version `0.2.0`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
 
 ## How it works
 
 The launcher is one x64 GUI executable, `BLUEWARD.exe`, built as C++20/Win32 with the static MSVC runtime. The shell is Direct3D 11 + Direct2D 1.1 + DirectWrite. Official release builds embed an H.264 MP4 (`RT_RCDATA` 101, 4,128,422 bytes) played through Media Foundation, with no audio stream selected. The clip is official promotional media and is **not stored in this repository**; a source-only build omits it and keeps the gradient background. The video pauses when the window is minimized or loses foreground and resumes when active.
 
-The update feed is a schema-1 manifest at the canonical release URL. It names the launcher executable, one patch ZIP, and 5 to 16 payloads in schema 1 or up to 64 in schema 2 with two identities each: the file that must already be at the target (`before_size`, `before_sha256`) and the file that replaces it (`size`, `sha256`). Nothing is written to the game until both identities and the local resource revision have been checked. If the latest manifest's `patch.resource_revision` differs from the local revision, the launcher fetches `manifest-<localRevision>-v2.json` first and then `manifest-<localRevision>.json` beside it before concluding that no patch exists. A 404 or 410 on either per-revision file falls through to the next one, and two misses are the normal no-patch state; only transport, TLS and 5xx failures are network errors. The launcher block is parsed and offered independently, so a compatibility manifest may keep an older patch while shipping a newer client.
+The update feed is a schema-1 manifest at the canonical release URL. It names the launcher executable, one patch ZIP, and 5 to 16 payloads in schema 1 or up to 600 in schema 2 with two identities each: the file that must already be at the target (`before_size`, `before_sha256`) and the file that replaces it (`size`, `sha256`). Nothing is written to the game until both identities and the local resource revision have been checked. If the latest manifest's `patch.resource_revision` differs from the local revision, the launcher fetches `manifest-<localRevision>-v2.json` first and then `manifest-<localRevision>.json` beside it before concluding that no patch exists. When neither per-revision file exists, 0.2.0 also probes `feed-index.json` next to `manifest.json` (`latest_revision`) to distinguish an outdated client (`localRevision < latest_revision`, prompting an official Yostar update via `Открыть Yostar`) from a newer client revision awaiting a patch. A 404 or 410 on either per-revision file falls through to the next one, and two misses are the normal no-patch state; only transport, TLS and 5xx failures are network errors. The launcher block is parsed and offered independently, so a compatibility manifest may keep an older patch while shipping a newer client.
 
 A delta release adds a schema-2 `manifest-<rev>-v2.json`: its patch block names a delta archive built with `zstd --patch-from` and a `fallback` full archive, and each payload may carry a `delta` block. Only 0.1.10 and newer request it; the schema-1 documents are unchanged, so 0.1.9 keeps working. See [Delta updates](#delta-updates).
 
@@ -21,6 +21,7 @@ The publication convention is one Latest release with:
 | `manifest.json` | the current default manifest; its patch block is the newest patch that existing clients can parse |
 | `manifest-<rev>.json` | the schema-1 patch manifest for exactly resource revision `<rev>`; uploaded to the same Latest release |
 | `manifest-<rev>-v2.json` | the schema-2 delta manifest for `<rev>`, when a delta release exists; requested first by 0.1.10+ |
+| `feed-index.json` | optional index naming the newest `latest_revision`; read on `NoPatch` by 0.2.0+ to flag outdated clients |
 | `BLUEWARD.exe` | the current launcher |
 | `patch-<rev>` tag | the patch archives for `<rev>`: `patch-<rev>.zip` and, for a delta release, `patch-<rev>-delta.zip` |
 
@@ -38,7 +39,7 @@ Toolchain used and verified: MSVC 19.44 (Visual Studio 2022 Build Tools), CMake 
 
 `build.cmd` runs `vswhere`, `vcvars64.bat`, configures CMake/Ninja in `Release` with the static CRT, builds `--clean-first`, runs `build\blueward_tests.exe`, and copies the result to `dist\BLUEWARD.exe`. A bare `cmake --build` outside a `vcvars64` shell fails to find the Windows headers; use the script. The background clip is not in the source tree: `build.cmd` detects its absence and builds the gradient-only variant. To reproduce the official artifact, place the clip at `res/bg/bg-720.mp4` (SHA-256 `3C57F682…C7015B`, 4,128,422 bytes) before building.
 
-The build is warning-free with `/W4 /permissive- /utf-8`. The executable has no `VCRUNTIME140.dll`, `MSVCP140.dll` or `d3dcompiler_*.dll` dependency. Local 0.1.15 build with the clip: 5,525,504 bytes; a source-only build without the clip is smaller and has a different hash. The release build is clean and its PE timestamp is not reproducible, so the published hash is the one recorded in the release note.
+The build is warning-free with `/W4 /permissive- /utf-8`. The executable has no `VCRUNTIME140.dll`, `MSVCP140.dll` or `d3dcompiler_*.dll` dependency. Local 0.2.0 build with the clip: 5,632,512 bytes; a source-only build without the clip is smaller and has a different hash. The release build is clean and its PE timestamp is not reproducible, so the published hash is the one recorded in the release note.
 
 ## Run
 
@@ -184,7 +185,7 @@ build.cmd
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build --output-on-failure
 ```
 
-Current result: **2952 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
+Current result: **3624 checks, 0 failed** (`core`) plus **51 checks, 0 failed** (`legacy`). The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
 
 | Area | Checks |
 | --- | --- |

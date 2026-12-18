@@ -26,6 +26,13 @@ struct JobResult {
     bool quit = false;          // the self-update installed a new exe and asks this one to exit
     bool refresh = true;
     bool noPatch = false;       // the local revision has no manifest; not an error, and no write happened
+    bool gameOutdated = false;
+    std::wstring latestAvailableRevision;
+    int repairTotal = 0;
+    int repairLocal = 0;
+    int repairRemote = 0;
+    int repairUnfixable = 0;
+    std::uint64_t repairRemoteBytes = 0;
     std::string code;
     std::wstring message;       // the success line or the error
 };
@@ -50,9 +57,11 @@ public:
     void RefreshState();
     void StartInstall();
     void StartRepair();
+    void StartRepairAndInstall();
     void StartRestore();
     void StartRestorePrevious();
     void StartGame();
+    void LaunchYostar();
     void StartSelfUpdate();
     void LauncherAction();
     void StartLauncherJob(bool restore);
@@ -61,7 +70,10 @@ public:
     void RetryLastAction();
     bool Busy() const { return busy_; }
 
-    void PollProgress();  // UI thread: copy the worker's counters into the view
+    void PollProgress();  // UI thread: copy the worker's counters & speed telemetry into the view
+    void PollProcesses(); // UI thread: track running game / Yostar launcher processes
+    void SetFeedback(const std::wstring& text);
+    void SetShootOperationDemo();
     void TakeJobResult(JobResult* result);
     void TakeCheckResult();  // UI thread: read the feed check's fields
 
@@ -99,6 +111,7 @@ private:
     void SaveSettings();
     void SetError(const std::wstring& text);
     void ClearError();
+    void StartRepairJob(bool installAfter);
 
     HINSTANCE instance_ = nullptr;
     LauncherWindow* window_ = nullptr;
@@ -119,7 +132,16 @@ private:
     std::atomic<bool> busy_{false};
     std::atomic<bool> cancel_{false};
     std::atomic<int> phase_{0};
+    std::atomic<int> stage_{0};
     std::atomic<unsigned long long> done_{0}, total_{0};
+    std::mutex progressLock_;
+    std::wstring repairNote_;
+    unsigned long long lastSampleTick_ = 0;
+    unsigned long long lastSampleDone_ = 0;
+    unsigned long long lastMetricsTick_ = 0;
+    int lastPhaseSeen_ = -1;
+    double speedEmaBps_ = 0.0;
+    unsigned long long feedbackUntil_ = 0;
 
     // Feed check result, written by the checker thread, read after kMsgCheckDone.
     std::atomic<bool> checkBusy_{false};

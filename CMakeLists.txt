@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Blueward VERSION 0.1.15 LANGUAGES C CXX)
+project(Blueward VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -117,6 +117,7 @@ target_link_libraries(blueward_core PUBLIC bcrypt winhttp cabinet shell32 ole32 
 add_executable(BLUEWARD WIN32
   src/main.cpp
   src/app/app.cpp
+  src/app/headless.cpp
   src/app/single_instance.cpp
   src/app/window.cpp
   src/ui/pages.cpp
@@ -159,6 +160,7 @@ add_executable(blueward_tests
   tests/test_log.cpp
   tests/test_source_scan.cpp
   tests/test_launcher_patch.cpp
+  src/app/headless.cpp
   src/app/single_instance.cpp
   src/ui/pages.cpp)
 target_include_directories(blueward_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" tests)

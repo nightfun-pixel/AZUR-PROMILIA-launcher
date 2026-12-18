@@ -19,8 +19,9 @@ namespace blueward {
 
 LauncherWindow::~LauncherWindow() = default;
 
-bool LauncherWindow::Create(HINSTANCE instance, App& app, int width, int height) {
+bool LauncherWindow::Create(HINSTANCE instance, App& app, int width, int height, bool offscreen) {
     app_ = &app;
+    offscreen_ = offscreen;
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof wc;
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
@@ -37,16 +38,17 @@ bool LauncherWindow::Create(HINSTANCE instance, App& app, int width, int height)
     const int pixelHeight = static_cast<int>(static_cast<float>(height) * scale);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const int x = work.left + ((work.right - work.left) - pixelWidth) / 2;
-    const int y = work.top + ((work.bottom - work.top) - pixelHeight) / 2;
-    hwnd_ = CreateWindowExW(0, kClassName, L"BLUEWARD", WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, x, y, pixelWidth,
-                            pixelHeight, nullptr, nullptr, instance, this);
+    const int x = offscreen ? -32000 : work.left + ((work.right - work.left) - pixelWidth) / 2;
+    const int y = offscreen ? -32000 : work.top + ((work.bottom - work.top) - pixelHeight) / 2;
+    const DWORD exStyle = offscreen ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) : 0;
+    hwnd_ = CreateWindowExW(exStyle, kClassName, L"BLUEWARD", WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+                            x, y, pixelWidth, pixelHeight, nullptr, nullptr, instance, this);
     if (!hwnd_) return false;
     width_ = static_cast<float>(width);
     height_ = static_cast<float>(height);
 
     const Config& config = app.Settings();
-    if (config.window.valid) {
+    if (!offscreen && config.window.valid) {
         RECT workArea{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
         const float systemScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
@@ -68,8 +70,8 @@ bool LauncherWindow::Create(HINSTANCE instance, App& app, int width, int height)
         LogError(L"не удалось создать устройство Direct3D");
         return false;
     }
-    ShowWindow(hwnd_, SW_SHOW);
-    if (config.window.valid && config.window.maximized) ShowWindow(hwnd_, SW_MAXIMIZE);
+    ShowWindow(hwnd_, offscreen ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (!offscreen && config.window.valid && config.window.maximized) ShowWindow(hwnd_, SW_MAXIMIZE);
     UpdateWindow(hwnd_);
     ApplyVideoMode();
     StartTimer();
@@ -92,12 +94,14 @@ void LauncherWindow::Invalidate() {
 void LauncherWindow::StartTimer() {
     if (!hwnd_ || timerOn_) return;
     SetTimer(hwnd_, 1, 16, nullptr);
+    SetTimer(hwnd_, 2, 1500, nullptr);
     timerOn_ = true;
 }
 
 void LauncherWindow::StopTimer() {
     if (!hwnd_ || !timerOn_) return;
     KillTimer(hwnd_, 1);
+    KillTimer(hwnd_, 2);
     timerOn_ = false;
 }
 
@@ -131,7 +135,9 @@ void LauncherWindow::Frame() {
     app_->PollProgress();
     const ui::AppView& view = app_->View();
     page_ = view.page;
-    const ui::UiModel model = page_ == ui::Page::Settings ? ui::BuildSettings(view) : ui::BuildMain(view);
+    const ui::UiModel model = page_ == ui::Page::Files
+                                  ? ui::BuildFiles(view)
+                                  : (page_ == ui::Page::Settings ? ui::BuildSettings(view) : ui::BuildMain(view));
     const std::wstring title = ui::WindowTitle(model);
     if (title != lastTitle_) {
         lastTitle_ = title;
@@ -160,6 +166,9 @@ void LauncherWindow::Frame() {
 std::wstring LauncherWindow::focusId() const {
     if (focusIndex_ < 0) return {};
     std::vector<std::wstring> ids;
+    for (const ui::PlacedButton& button : layout_.navButtons)
+        if (button.enabled) ids.push_back(button.id);
+    for (const ui::PlacedButton& button : layout_.sidebarLinks) ids.push_back(button.id);
     for (const ui::PlacedButton& button : layout_.headerButtons) ids.push_back(button.id);
     for (const ui::PlacedButton& button : layout_.buttons)
         if (button.enabled) ids.push_back(button.id);
@@ -171,7 +180,13 @@ std::wstring LauncherWindow::FullErrorText() const {
     const ui::AppView& view = app_->View();
     std::wstring text = view.error;
     if (!view.errorCode.empty()) text = L"[" + view.errorCode + L"] " + text;
-    text += L"\n\nЖурнал: " + app_->LogPath();
+    text += L"\n\nBLUEWARD " + view.launcherVersion;
+    if (!view.gameVersion.empty()) text += L" · Клиент " + view.gameVersion;
+    if (!view.resourceRevision.empty()) text += L" · Ресурсы " + view.resourceRevision;
+    const std::wstring rawLog = app_->LogPath();
+    const std::size_t slash = rawLog.find_last_of(L"\\/");
+    const std::wstring logName = slash == std::wstring::npos ? rawLog : rawLog.substr(slash + 1);
+    text += L"\nЖурнал: %LOCALAPPDATA%\\BLUEWARD\\logs\\" + logName;
     return text;
 }
 
@@ -186,6 +201,7 @@ void LauncherWindow::CopyToClipboard(const std::wstring& text) {
             std::memcpy(target, text.c_str(), bytes);
             GlobalUnlock(memory);
             SetClipboardData(CF_UNICODETEXT, memory);
+            app_->SetFeedback(L"Скопировано в буфер обмена");
         }
     }
     CloseClipboard();
@@ -200,15 +216,25 @@ void LauncherWindow::ShowErrorDetails() {
 void LauncherWindow::Activate(const std::wstring& id) {
     if (id.empty()) return;
     const ui::AppView& view = app_->View();
-    if (id == L"close") DestroyWindow(hwnd_);
-    else if (id == L"minimize") ShowWindow(hwnd_, SW_MINIMIZE);
-    else if (id == L"settings") app_->SetPage(view.page == ui::Page::Settings ? ui::Page::Main : ui::Page::Settings);
-    else if (id == L"telegram") app_->OpenUrl(Widen(app_->Settings().telegramUrl));
+    if (id == L"close") {
+        if (app_->Busy() && !ui::JobCancellable(view.job)) return;
+        DestroyWindow(hwnd_);
+    } else if (id == L"minimize") ShowWindow(hwnd_, SW_MINIMIZE);
+    else if (id == L"nav_main") { if (!app_->Busy()) app_->SetPage(ui::Page::Main); }
+    else if (id == L"nav_files") { if (!app_->Busy()) app_->SetPage(ui::Page::Files); }
+    else if (id == L"nav_settings") { if (!app_->Busy()) app_->SetPage(ui::Page::Settings); }
+    else if (id == L"settings") { if (!app_->Busy()) app_->SetPage(view.page == ui::Page::Settings ? ui::Page::Main : ui::Page::Settings); }
+    else if (id == L"telegram") app_->OpenUrl(view.telegram.empty() ? L"https://t.me/nightwave_ru" : view.telegram);
+    else if (id == L"discord") app_->OpenUrl(view.discord);
+    else if (id == L"github") app_->OpenUrl(view.github);
+    else if (id == L"check") app_->CheckFeed(true);
     else if (id == L"install") app_->StartInstall();
     else if (id == L"repair") app_->StartRepair();
+    else if (id == L"repair_install") app_->StartRepairAndInstall();
     else if (id == L"restore") app_->StartRestore();
     else if (id == L"previous") app_->StartRestorePrevious();
     else if (id == L"play") app_->StartGame();
+    else if (id == L"yostar") app_->LaunchYostar();
     else if (id == L"update") app_->StartSelfUpdate();
     else if (id == L"cancel") app_->CancelJob();
     else if (id == L"pick") app_->PickGameFolder();
@@ -332,6 +358,7 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TIMER:
             if (wp == 1) Frame();
+            else if (wp == 2) app_->PollProcesses();
             return 0;
         case WM_MOUSEMOVE: {
             if (!trackingMouse_) {
@@ -341,6 +368,10 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             const float x = static_cast<float>(GET_X_LPARAM(lp)) / Scale(), y = static_cast<float>(GET_Y_LPARAM(lp)) / Scale();
             std::wstring hover;
+            for (const ui::PlacedButton& button : layout_.navButtons)
+                if (button.enabled && button.rect.Contains(x, y)) hover = button.id;
+            for (const ui::PlacedButton& button : layout_.sidebarLinks)
+                if (button.rect.Contains(x, y)) hover = button.id;
             for (const ui::PlacedButton& button : layout_.headerButtons)
                 if (button.rect.Contains(x, y)) hover = button.id;
             for (const ui::PlacedButton& button : layout_.buttons)
@@ -366,6 +397,10 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
                 ScreenToClient(hwnd_, &pt);
                 const float x = static_cast<float>(pt.x) / Scale(), y = static_cast<float>(pt.y) / Scale();
                 bool hand = false;
+                for (const ui::PlacedButton& button : layout_.navButtons)
+                    if (button.enabled && button.rect.Contains(x, y)) hand = true;
+                for (const ui::PlacedButton& button : layout_.sidebarLinks)
+                    if (button.rect.Contains(x, y)) hand = true;
                 for (const ui::PlacedButton& button : layout_.headerButtons)
                     if (button.rect.Contains(x, y)) hand = true;
                 for (const ui::PlacedButton& button : layout_.buttons)
@@ -377,6 +412,10 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONUP: {
             const float x = static_cast<float>(GET_X_LPARAM(lp)) / Scale(), y = static_cast<float>(GET_Y_LPARAM(lp)) / Scale();
             std::wstring id;
+            for (const ui::PlacedButton& button : layout_.navButtons)
+                if (button.enabled && button.rect.Contains(x, y)) id = button.id;
+            for (const ui::PlacedButton& button : layout_.sidebarLinks)
+                if (button.rect.Contains(x, y)) id = button.id;
             for (const ui::PlacedButton& button : layout_.headerButtons)
                 if (button.rect.Contains(x, y)) id = button.id;
             for (const ui::PlacedButton& button : layout_.buttons)
@@ -402,6 +441,9 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == VK_TAB) {
                 std::vector<std::wstring> ids;
+                for (const ui::PlacedButton& button : layout_.navButtons)
+                    if (button.enabled) ids.push_back(button.id);
+                for (const ui::PlacedButton& button : layout_.sidebarLinks) ids.push_back(button.id);
                 for (const ui::PlacedButton& button : layout_.headerButtons) ids.push_back(button.id);
                 for (const ui::PlacedButton& button : layout_.buttons)
                     if (button.enabled) ids.push_back(button.id);
@@ -437,12 +479,13 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             Invalidate();
             return 0;
         case WM_CLOSE:
+            if (app_->Busy() && !ui::JobCancellable(app_->View().job)) return 0;
             DestroyWindow(hwnd_);
             return 0;
         case WM_DESTROY:
             StopTimer();
             renderer_.SetVideoMode(ui::VideoMode::Off);
-            app_->SaveWindowPlacement(hwnd_);
+            if (!offscreen_) app_->SaveWindowPlacement(hwnd_);
             PostQuitMessage(0);
             return 0;
         default:

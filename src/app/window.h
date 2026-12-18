@@ -20,7 +20,7 @@ public:
     LauncherWindow& operator=(const LauncherWindow&) = delete;
     ~LauncherWindow();
 
-    bool Create(HINSTANCE instance, App& app, int width, int height);
+    bool Create(HINSTANCE instance, App& app, int width, int height, bool offscreen = false);
     int Run();
     HWND hwnd() const { return hwnd_; }
     void Invalidate();
@@ -58,6 +58,7 @@ private:
     bool minimized_ = false;
     bool occluded_ = false;
     bool active_ = true;
+    bool offscreen_ = false;
     bool trackingMouse_ = false;
     bool inFrame_ = false;
     int focusIndex_ = -1;

@@ -52,14 +52,20 @@ private:
     bool StartVideoNow();
     void CreateFormats(float dpi);
     void DrawBackground(float width, float height, float dpi);
+    void DrawSidebar(const UiModel& model, const Layout& layout, const std::wstring& hoverId, const std::wstring& focusId);
     void DrawHeader(const UiModel& model, const Layout& layout, float width, float dpi, const std::wstring& hoverId,
                     const std::wstring& focusId);
-    void DrawCard(const UiModel& model, const Layout& layout, float dpi, const std::wstring& hoverId, const std::wstring& focusId);
+    void DrawStar(float cx, float cy, float outerRadius, float innerRadius, D2D1_COLOR_F color);
+    void DrawUpdateBanner(const UiModel& model, const Layout& layout, const std::wstring& hoverId, const std::wstring& focusId);
+    void DrawHeroMain(const UiModel& model, const Layout& layout, const std::wstring& hoverId, const std::wstring& focusId);
+    void DrawOperationPanel(const UiModel& model, const Layout& layout, const std::wstring& hoverId, const std::wstring& focusId);
+    void DrawListPage(const UiModel& model, const Layout& layout, const std::wstring& hoverId, const std::wstring& focusId);
+    void DrawButton(const UiButton& source, const PlacedButton& placed, const std::wstring& hoverId, const std::wstring& focusId);
     void DrawText(const std::wstring& text, IDWriteTextFormat* format, const Rect& rect, D2D1_COLOR_F color,
                   DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING, bool clip = true, bool centerVertically = false);
     void Fill(const Rect& rect, D2D1_COLOR_F color);
     void Stroke(const Rect& rect, D2D1_COLOR_F color, float width = 1.0f);
-    void DrawCover(ID2D1Bitmap1* bitmap, float width, float height);
+    void DrawCover(ID2D1Bitmap1* bitmap, const Rect& target);
 
     HWND hwnd_ = nullptr;
     float dpi_ = 96.0f;
@@ -71,7 +77,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> brand_, subtitle_, h1_, body_, small_, tiny_, button_, buttonSmall_, mono_, badge_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> brand_, subtitle_, h1_, heroH1_, percentBig_, body_, small_, tiny_, button_, buttonSmall_, mono_, badge_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> title_, link_, wrap_;
 
     media::VideoBackground video_;

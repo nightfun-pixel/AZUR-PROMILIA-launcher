@@ -7,6 +7,7 @@
 #include <string>
 
 #include "app/app.h"
+#include "app/headless.h"
 #include "app/messages.h"
 #include "app/single_instance.h"
 #include "app/window.h"
@@ -102,9 +103,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         int devCheck = -1;
+        bool installQuiet = false;
         if (argv) {
             if (HasFlag(argc, argv, L"--launcher-patch")) devCheck = 0;
             else if (HasFlag(argc, argv, L"--launcher-restore")) devCheck = 1;
+            installQuiet = HasFlag(argc, argv, L"--install-quiet");
             LocalFree(argv);
         }
         if (devCheck >= 0) {
@@ -113,11 +116,41 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             CoUninitialize();
             return code;
         }
+        if (installQuiet) {
+            blueward::HeadlessOptions hopt;
+            hopt.gameDir = app.Settings().gamePath;
+            hopt.stateDir = app.StateDir();
+            hopt.backupsDir = app.BackupsDir();
+            hopt.stagingDir = app.StagingDir();
+            hopt.downloadsDir = app.DownloadsDir();
+            hopt.feedUrl = app.FeedUrl();
+            hopt.gameRunning = [] { return blueward::IsProcessRunning(blueward::kGameExe); };
+            hopt.launcherRunning = [] { return blueward::IsProcessRunning(blueward::kGameLauncherExe); };
+            blueward::WinHttpClient http;
+            const blueward::HeadlessResult res = blueward::RunInstallQuiet(hopt, http);
+            if (res.exitCode == 0) blueward::LogInfo(L"install-quiet: " + res.message);
+            else if (res.exitCode == 3) blueward::LogInfo(L"install-quiet [нет патча]: " + res.message);
+            else blueward::LogError(L"install-quiet [" + blueward::Widen(res.errorCode) + L"]: " + res.message);
+            app.Shutdown();
+            CoUninitialize();
+            return res.exitCode;
+        }
+    }
+
+    std::wstring shoot;
+    std::wstring shootPage;
+    {
+        int argc = 0;
+        if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+            shoot = HitArgument(argc, argv, L"--shoot");
+            shootPage = HitArgument(argc, argv, L"--shoot-page");
+            LocalFree(argv);
+        }
     }
 
     blueward::LauncherWindow window;
     if (!window.Create(instance, app, static_cast<int>(blueward::theme::kDefaultWidth),
-                       static_cast<int>(blueward::theme::kDefaultHeight))) {
+                       static_cast<int>(blueward::theme::kDefaultHeight), !shoot.empty())) {
         MessageBoxW(nullptr, L"Не удалось создать окно BLUEWARD. Журнал: %LOCALAPPDATA%\\BLUEWARD\\logs\\launcher.log.",
                     L"BLUEWARD", MB_ICONERROR | MB_OK);
         app.Shutdown();
@@ -127,11 +160,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     app.AttachWindow(&window);
     app.CheckFeed(false);
 
-    int argc = 0;
-    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
-        const std::wstring shoot = HitArgument(argc, argv, L"--shoot");
-        if (!shoot.empty()) window.SetShoot(shoot, 3);
-        LocalFree(argv);
+    if (!shoot.empty()) {
+        if (_wcsicmp(shootPage.c_str(), L"files") == 0) app.SetPage(blueward::ui::Page::Files);
+        else if (_wcsicmp(shootPage.c_str(), L"settings") == 0) app.SetPage(blueward::ui::Page::Settings);
+        else if (_wcsicmp(shootPage.c_str(), L"operation") == 0) app.SetShootOperationDemo();
+        else if (!shootPage.empty()) app.SetPage(blueward::ui::Page::Main);
+        window.SetShoot(shoot, 2);
     }
 
     const int code = window.Run();
