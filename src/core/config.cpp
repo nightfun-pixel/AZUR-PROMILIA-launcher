@@ -62,6 +62,35 @@ bool IsValidTelegramUrl(std::string_view url) {
 
 bool TelegramEnabled(std::string_view url) { return url != "REPLACE_ME" && IsValidTelegramUrl(url); }
 
+bool IsAllowedExternalUrl(std::string_view url) {
+    if (IsValidTelegramUrl(url)) return true;
+    static constexpr const char* kAllowedPrefixes[] = {
+        "https://discord.gg/",
+        "https://github.com/nightfun-pixel/ap-launcher",
+        "https://blueward.tech",
+    };
+    for (const char* prefix : kAllowedPrefixes) {
+        const std::string_view p(prefix);
+        if (url.rfind(p, 0) != 0) continue;
+        if (p == "https://discord.gg/") {
+            const std::string_view code = url.substr(p.size());
+            if (code.empty() || code.size() > 64) return false;
+            for (const char c : code) {
+                const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+                if (!ok) return false;
+            }
+            return true;
+        }
+        if (url.size() == p.size() || url[p.size()] == '/' || url[p.size()] == '?' || url[p.size()] == '#') {
+            for (const char c : url.substr(p.size())) {
+                if (static_cast<unsigned char>(c) <= 0x20) return false;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 std::wstring DefaultStateDir() {
     const std::wstring base = LocalAppData();
     if (!base.empty()) return base + L"\\BLUEWARD";

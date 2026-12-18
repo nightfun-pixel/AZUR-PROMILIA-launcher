@@ -15,6 +15,7 @@ inline constexpr const char* kGameInvalid = "В выбранной папке н
 inline constexpr const char* kIdleReady = "Готово к установке";
 inline constexpr const char* kIdleNoGame = "Игра не найдена";
 inline constexpr const char* kIdleInstalled = "Перевод установлен";
+inline constexpr const char* kGameOutdatedTitle = "Обновите клиент игры";
 inline constexpr const char* kRevisionUnknown = "Ревизия ресурсов не определена — запустите игру и пройдите загрузку на первом экране.";
 inline constexpr const char* kNeedsGameUpdate = "Ревизия ресурсов не определена — пройдите загрузку на первом экране";
 inline constexpr const char* kResourcesPending =
@@ -158,6 +159,43 @@ inline std::wstring RepairWrite(const std::wstring& basename) {
 }
 inline std::wstring Repaired(const std::wstring& basename) { return L"Оригинал " + basename + L" восстановлен."; }
 inline std::wstring RepairCancelled() { return L"Восстановление отменено."; }
+
+inline std::wstring GateDetailBatchRepair(int total, int localCount, int remoteCount, std::uint64_t remoteBytes) {
+    const std::uint64_t mb = (remoteBytes + (1024ull * 1024ull - 1)) / (1024ull * 1024ull);
+    std::wstring s = L"Файлы игры изменены (";
+    s += std::to_wstring(total) + L" шт.). ";
+    if (localCount > 0 && remoteCount > 0) {
+        s += L"Из локальных копий: " + std::to_wstring(localCount) + L", с сервера: " + std::to_wstring(remoteCount) +
+             L" (~" + std::to_wstring(mb) + L" МБ).";
+    } else if (remoteCount > 0) {
+        s += L"С сервера будет скачано: " + std::to_wstring(remoteCount) + L" (~" + std::to_wstring(mb) + L" МБ).";
+    } else {
+        s += L"Все оригиналы найдены в локальных резервных копиях.";
+    }
+    return s;
+}
+
+inline std::wstring GateDetailPartialUnfixable(int unfixableCount, int fixableCount, const std::wstring& firstUnfixable) {
+    std::wstring s = L"Не удалось автоматически восстановить " + std::to_wstring(unfixableCount) + L" файл(ов), начиная с " +
+                     firstUnfixable + L".";
+    if (fixableCount > 0) {
+        s += L" Для остальных " + std::to_wstring(fixableCount) + L" оригиналы доступны.";
+    }
+    return s;
+}
+
+inline std::wstring RepairBatchPhase(int index, int total, const std::wstring& basename, bool fromLocal) {
+    return (fromLocal ? L"Восстанавливаем из копии (" : L"Скачиваем оригинал (") + std::to_wstring(index) + L" из " +
+           std::to_wstring(total) + L"): " + basename + L"…";
+}
+
+inline std::wstring BatchRepaired(int repairedCount, int localCount, int remoteCount) {
+    std::wstring s = L"Восстановлено оригиналов: " + std::to_wstring(repairedCount);
+    if (localCount > 0 || remoteCount > 0) {
+        s += L" (локально: " + std::to_wstring(localCount) + L", с сервера: " + std::to_wstring(remoteCount) + L")";
+    }
+    return s + L".";
+}
 
 inline std::wstring PreviousSnapshotBroken(const std::wstring& basename) {
     return L"Снимок предыдущей версии повреждён: " + basename + L". Файлы не изменены.";

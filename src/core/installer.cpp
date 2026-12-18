@@ -3,7 +3,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 #include "core/backup.h"
@@ -249,7 +251,7 @@ bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& s
     state = {};
     status.clear();
     std::string bytes;
-    if (!ReadFileBytes(path, bytes, 1u << 20)) {
+    if (!ReadFileBytes(path, bytes, 4u << 20)) {
         error = "cannot read the state file";
         return false;
     }
@@ -485,6 +487,7 @@ bool DownloadRepair(const RepairEntry& entry, const std::wstring& part, const st
     }
     bool cancelled = false, failed = false, writeFailed = false;
     std::uint64_t received = 0;
+    auto lastTick = std::chrono::steady_clock::now();
     const HttpResult result = http.Get(
         entry.url, {},
         [&](const HttpResult& headers) {
@@ -513,9 +516,14 @@ bool DownloadRepair(const RepairEntry& entry, const std::wstring& part, const st
                 return false;
             }
             received += size;
-            if (progress && !progress("repairing", received, entry.size)) {
-                cancelled = true;
-                return false;
+            const auto now = std::chrono::steady_clock::now();
+            if (progress && (received >= entry.size ||
+                             std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick).count() >= 250)) {
+                lastTick = now;
+                if (!progress("repairing", received, entry.size)) {
+                    cancelled = true;
+                    return false;
+                }
             }
             return true;
         });
@@ -538,14 +546,35 @@ bool DownloadRepair(const RepairEntry& entry, const std::wstring& part, const st
         message = msg::RepairSize(name);
         return false;
     }
-    if (progress && !progress("verifying", entry.size, entry.size)) {
+    if (progress && !progress("verifying", 0, entry.size)) {
         RemoveFile(part);
         code.clear();
         message = msg::RepairCancelled();
         return false;
     }
     std::string hash;
-    if (!Sha256File(part, hash) || hash != entry.sha256) {
+    std::string shaErr;
+    auto lastHashTick = std::chrono::steady_clock::now();
+    const bool hashed = Sha256File(
+        part, hash,
+        [&](std::uint64_t done, std::uint64_t tot) {
+            if (cancel.load()) return false;
+            if (!progress) return true;
+            const auto now = std::chrono::steady_clock::now();
+            if (done >= tot || std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHashTick).count() >= 250) {
+                lastHashTick = now;
+                return progress("verifying", done, tot);
+            }
+            return true;
+        },
+        shaErr);
+    if (cancel.load()) {
+        RemoveFile(part);
+        code.clear();
+        message = msg::RepairCancelled();
+        return false;
+    }
+    if (!hashed || hash != entry.sha256) {
         RemoveFile(part);
         code = "E_REPAIR_HASH";
         message = msg::RepairHash(name);
@@ -889,11 +918,11 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
         resolved.attributes = attributes == INVALID_FILE_ATTRIBUTES ? FILE_ATTRIBUTE_NORMAL : attributes;
         plan.files.push_back(std::move(resolved));
     }
-    // The document decided the window: schema 1 is 5..16 for every launcher, schema 2 up to 64.
+    // The document decided the window: schema 1 is 5..16 for every launcher, schema 2 up to 600.
     const std::size_t payloadLimit = manifest.schema == 2 ? kMaxPayloadsV2 : kMaxPayloads;
     if (plan.files.size() < kMinPayloads || plan.files.size() > payloadLimit) {
         plan.errorCode = "E_MANIFEST_SCHEMA";
-        error = manifest.schema == 2 ? "the manifest does not list 5 to 64 payloads"
+        error = manifest.schema == 2 ? "the manifest does not list 5 to 600 payloads"
                                      : "the manifest does not list 5 to 16 payloads";
         return false;
     }
@@ -1019,6 +1048,194 @@ GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, s
     }
     if (code) code->clear();
     return allAfter ? GateResult::AlreadyInstalled : GateResult::Ok;
+}
+
+namespace {
+
+bool FindLocalOriginal(const InstallPlan& plan, const ResolvedFile& file, const std::wstring& stateRoot,
+                       const std::vector<OriginalEntry>& originalsIndex, std::wstring& outSource) {
+    outSource.clear();
+    std::wstring slot;
+    std::string slotError;
+    if (OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, slotError) &&
+        BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+        outSource = slot;
+        return true;
+    }
+    const std::wstring sibling = BackupPathFor(file.targetPath);
+    if (BackupMatches(sibling, file.beforeSize, file.beforeSha256)) {
+        outSource = sibling;
+        return true;
+    }
+    const std::string wantHash = LowerAscii(file.beforeSha256);
+    for (const OriginalEntry& entry : originalsIndex) {
+        if (entry.beforeSize != file.beforeSize || LowerAscii(entry.beforeSha256) != wantHash) continue;
+        std::wstring cand;
+        std::string relErr;
+        if (ResolveOriginalsRelative(stateRoot, entry.stored, cand, relErr) &&
+            BackupMatches(cand, file.beforeSize, file.beforeSha256)) {
+            outSource = cand;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+GateSummary CheckBeforeDetailed(const InstallPlan& plan, const std::wstring& stateRoot) {
+    GateSummary summary;
+    summary.total = static_cast<int>(plan.files.size());
+    if (plan.files.empty()) {
+        summary.result = GateResult::Missing;
+        summary.code = "E_MANIFEST";
+        summary.detail = L"В патче нет ни одного файла.";
+        return summary;
+    }
+
+    InstallState state;
+    std::string stateStatus, stateError;
+    const bool hasState =
+        HasInstallState(stateRoot) && ReadStateFile(InstallStatePath(stateRoot), state, stateStatus, stateError, stateRoot) &&
+        IsSamePath(state.gameRoot, plan.gameDir);
+    std::vector<OriginalEntry> originalsIndex;
+    ReadOriginalsIndex(stateRoot, originalsIndex);
+
+    bool allAfter = true;
+    bool hasMissing = false;
+    std::string firstCode;
+    std::wstring firstDetail;
+
+    for (std::size_t i = 0; i < plan.files.size(); ++i) {
+        const ResolvedFile& file = plan.files[i];
+        const std::wstring name = BaseName(file.targetPath.empty() ? Widen(file.target) : file.targetPath);
+        if (!FileExists(file.targetPath)) {
+            summary.states.push_back(TargetState::Unknown);
+            ++summary.missingCount;
+            hasMissing = true;
+            allAfter = false;
+            if (firstDetail.empty()) {
+                firstCode = "E_TARGET";
+                firstDetail = msg::GateDetailMissing(name);
+            }
+            continue;
+        }
+        const std::uint64_t sz = FileSize(file.targetPath);
+        std::string current;
+        const bool hashed = Sha256File(file.targetPath, current);
+        if (hashed && sz == file.beforeSize && current == file.beforeSha256) {
+            summary.states.push_back(TargetState::Before);
+            ++summary.beforeCount;
+            allAfter = false;
+            continue;
+        }
+        if (hashed && sz == file.size && current == file.sha256) {
+            summary.states.push_back(TargetState::After);
+            ++summary.afterCount;
+            continue;
+        }
+        allAfter = false;
+
+        bool installedOutput = false;
+        bool previousOutput = false;
+        bool fileReusedBackup = false;
+        if (hasState) {
+            for (const ResolvedFile& entry : state.files) {
+                if (LowerAscii(entry.target) != LowerAscii(file.target)) continue;
+                installedOutput = hashed && sz == entry.size && current == entry.sha256;
+                if (installedOutput && BackupMatches(BackupPathFor(file.targetPath), file.beforeSize, file.beforeSha256)) {
+                    fileReusedBackup = true;
+                } else if (installedOutput && !entry.backupRel.empty()) {
+                    std::wstring slot;
+                    std::string err;
+                    if (ResolveOriginalsRelative(stateRoot, entry.backupRel, slot, err) &&
+                        BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                        fileReusedBackup = true;
+                    }
+                }
+                if (fileReusedBackup) summary.usedManaged = true;
+                break;
+            }
+            if (!installedOutput && state.previous.present) {
+                for (const PreviousFile& prev : state.previous.files) {
+                    if (LowerAscii(prev.target) == LowerAscii(file.target) && hashed && sz == prev.size && current == prev.sha256) {
+                        previousOutput = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (installedOutput && fileReusedBackup) {
+            summary.states.push_back(TargetState::Previous);
+            ++summary.previousCount;
+            continue;
+        }
+
+        const bool isPrev = installedOutput || previousOutput;
+        summary.states.push_back(isPrev ? TargetState::Previous : TargetState::Unknown);
+        if (isPrev) ++summary.previousCount;
+        else ++summary.unknownCount;
+
+        std::wstring localSrc;
+        if (FindLocalOriginal(plan, file, stateRoot, originalsIndex, localSrc)) {
+            summary.localBackupIndices.push_back(i);
+            ++summary.localBackupCount;
+            if (firstDetail.empty()) {
+                firstCode = "E_VERSION_BEFORE_REPAIRABLE";
+                firstDetail = isPrev ? msg::GateDetailPrevious(name) : msg::GateDetailRepairable(name);
+            }
+        } else if (const RepairEntry* r = FindRepair(plan, file.source)) {
+            summary.remoteRepairIndices.push_back(i);
+            ++summary.remoteRepairableCount;
+            summary.remoteRepairBytes += r->size;
+            if (firstDetail.empty()) {
+                firstCode = "E_VERSION_BEFORE_REPAIRABLE";
+                firstDetail = msg::GateDetailRepairable(name);
+            }
+        } else {
+            summary.nonRepairableIndices.push_back(i);
+            ++summary.nonRepairableCount;
+            if (firstDetail.empty()) {
+                firstCode = "E_VERSION_BEFORE";
+                firstDetail = isPrev ? msg::GateDetailPrevious(name) : msg::GateDetailForeign(name);
+            }
+        }
+    }
+
+    if (hasMissing && summary.localBackupCount == 0 && summary.remoteRepairableCount == 0 && summary.nonRepairableCount == 0) {
+        summary.result = GateResult::Missing;
+        summary.code = firstCode.empty() ? "E_TARGET" : firstCode;
+        summary.detail = firstDetail;
+        return summary;
+    }
+
+    const int fixable = summary.localBackupCount + summary.remoteRepairableCount;
+    if (hasMissing || fixable > 0 || summary.nonRepairableCount > 0) {
+        summary.result = GateResult::NeedsRestore;
+        if (summary.nonRepairableCount == 0 && !hasMissing) {
+            summary.code = "E_VERSION_BEFORE_REPAIRABLE";
+            if (fixable > 1 || summary.localBackupCount > 0) {
+                summary.detail = msg::GateDetailBatchRepair(fixable, summary.localBackupCount,
+                                                            summary.remoteRepairableCount, summary.remoteRepairBytes);
+            } else {
+                summary.detail = firstDetail;
+            }
+        } else {
+            summary.code = firstCode.empty() ? "E_VERSION_BEFORE" : firstCode;
+            if (summary.nonRepairableCount > 1 || (summary.nonRepairableCount > 0 && fixable > 0)) {
+                const auto idx = summary.nonRepairableIndices.front();
+                const std::wstring badName = BaseName(plan.files[idx].targetPath);
+                summary.detail = msg::GateDetailPartialUnfixable(summary.nonRepairableCount, fixable, badName);
+            } else {
+                summary.detail = firstDetail;
+            }
+        }
+        return summary;
+    }
+
+    summary.code.clear();
+    summary.result = allAfter ? GateResult::AlreadyInstalled : GateResult::Ok;
+    return summary;
 }
 
 bool CheckAfter(const InstallPlan& plan) {
@@ -1533,6 +1750,163 @@ bool RepairFile(const InstallPlan& plan, const ResolvedFile& file, const std::ws
     if (code) code->clear();
     message = msg::Repaired(name);
     LogInfo(L"оригинал восстановлен из манифеста: " + name);
+    return true;
+}
+
+bool RepairBatch(const InstallPlan& plan, const GateSummary& summary, const std::wstring& stateRoot,
+                 const std::wstring& backupsRoot, HttpClient& http, const BatchRepairProgressFn& progress,
+                 std::atomic<bool>& cancel, BatchRepairReport& report, std::wstring& message, std::string* code) {
+    report = {};
+    message.clear();
+    if (code) code->clear();
+
+    const int totalFixable = static_cast<int>(summary.localBackupIndices.size() + summary.remoteRepairIndices.size());
+    report.unfixable = summary.nonRepairableCount + summary.missingCount;
+    if (totalFixable == 0) {
+        if (report.unfixable > 0) {
+            if (code) *code = summary.code.empty() ? "E_VERSION_BEFORE" : summary.code;
+            message = summary.detail;
+            return false;
+        }
+        message = L"Файлы игры не требуют восстановления.";
+        return true;
+    }
+
+    std::vector<OriginalEntry> originalsIndex;
+    ReadOriginalsIndex(stateRoot, originalsIndex);
+    int step = 0;
+
+    for (std::size_t idx : summary.localBackupIndices) {
+        if (cancel.load()) {
+            if (code) *code = "E_CANCELLED";
+            message = msg::RepairCancelled();
+            return false;
+        }
+        if (idx >= plan.files.size()) continue;
+        const ResolvedFile& file = plan.files[idx];
+        const std::wstring name = BaseName(file.targetPath.empty() ? Widen(file.target) : file.targetPath);
+        ++step;
+        if (progress && !progress(step, totalFixable, name, true, "verifying", 0, file.beforeSize)) {
+            if (code) *code = "E_CANCELLED";
+            message = msg::RepairCancelled();
+            return false;
+        }
+        if (BackupMatches(file.targetPath, file.beforeSize, file.beforeSha256)) {
+            ++report.skipped;
+            continue;
+        }
+        std::wstring localSrc;
+        if (!FindLocalOriginal(plan, file, stateRoot, originalsIndex, localSrc)) {
+            // Backup disappeared or mismatched; fallback to remote if available
+            const RepairEntry* r = FindRepair(plan, file.source);
+            if (!r) {
+                if (code) *code = "E_REPAIR_NONE";
+                message = msg::RepairNone(name);
+                return false;
+            }
+            std::string subCode;
+            const ProgressFn subProg = [&](const char* ph, std::uint64_t done, std::uint64_t tot) {
+                return !progress || progress(step, totalFixable, name, false, ph, done, tot);
+            };
+            if (!RepairFile(plan, file, stateRoot, backupsRoot, http, subProg, cancel, message, &subCode)) {
+                if (code) *code = subCode;
+                return false;
+            }
+            ++report.remoteRepaired;
+            continue;
+        }
+
+        std::wstring slot;
+        std::string relative, pathError;
+        if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, pathError) ||
+            !OriginalsRelative(plan.resourceRevision, file.target, relative, pathError)) {
+            if (code) *code = "E_REPAIR_WRITE";
+            message = msg::RepairWrite(name);
+            return false;
+        }
+        if (!IsSamePath(localSrc, slot)) {
+            if (!CopyFileAtomic(localSrc, slot, pathError) || !BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                RemoveFile(slot);
+                if (code) *code = "E_REPAIR_WRITE";
+                message = msg::RepairWrite(name) + L" " + Widen(pathError);
+                return false;
+            }
+            OriginalEntry original;
+            original.target = file.target;
+            original.stored = relative;
+            original.beforeSha256 = file.beforeSha256;
+            original.beforeSize = file.beforeSize;
+            original.revision = plan.resourceRevision;
+            original.patchVersion = plan.patchVersion;
+            original.storedAt = IsoTimestamp();
+            original.origin = "local-reuse";
+            std::string indexErr;
+            UpsertOriginal(stateRoot, original, indexErr);
+        }
+
+        const std::wstring tmpStage = stateRoot + L"\\repair-local-" + Widen(file.source) + L".part";
+        std::string copyErr, replaceErr;
+        if (!CopyFileAtomic(slot, tmpStage, copyErr) ||
+            !ReplaceWithNew(file.targetPath, tmpStage, file.beforeSha256, file.attributes, replaceErr)) {
+            RemoveFile(tmpStage);
+            if (code) *code = "E_REPAIR_WRITE";
+            message = msg::RepairWrite(name) + L" " + Widen(replaceErr.empty() ? copyErr : replaceErr);
+            return false;
+        }
+        RemoveFile(tmpStage);
+        ++report.localRestored;
+        LogInfo(L"оригинал восстановлен из локальной копии: " + name);
+    }
+
+    std::uint64_t remoteDoneBase = 0;
+    const std::uint64_t totalRemote = summary.remoteRepairBytes;
+    for (std::size_t idx : summary.remoteRepairIndices) {
+        if (cancel.load()) {
+            if (code) *code = "E_CANCELLED";
+            message = msg::RepairCancelled();
+            return false;
+        }
+        if (idx >= plan.files.size()) continue;
+        const ResolvedFile& file = plan.files[idx];
+        const std::wstring name = BaseName(file.targetPath.empty() ? Widen(file.target) : file.targetPath);
+        ++step;
+        if (BackupMatches(file.targetPath, file.beforeSize, file.beforeSha256)) {
+            ++report.skipped;
+            remoteDoneBase += file.beforeSize;
+            continue;
+        }
+        std::string subCode;
+        const ProgressFn subProg = [&](const char* ph, std::uint64_t done, std::uint64_t tot) {
+            if (!progress) return true;
+            if (totalRemote > 0) {
+                if (std::strcmp(ph, "verifying") == 0) {
+                    return progress(step, totalFixable, name, false, ph,
+                                    (std::min)(remoteDoneBase + file.beforeSize, totalRemote), totalRemote);
+                }
+                return progress(step, totalFixable, name, false, ph,
+                                (std::min)(remoteDoneBase + done, totalRemote), totalRemote);
+            }
+            return progress(step, totalFixable, name, false, ph, done, tot);
+        };
+        if (!RepairFile(plan, file, stateRoot, backupsRoot, http, subProg, cancel, message, &subCode)) {
+            if (code) *code = subCode;
+            return false;
+        }
+        remoteDoneBase += file.beforeSize;
+        ++report.remoteRepaired;
+    }
+
+    if (report.unfixable > 0) {
+        if (code) *code = "E_VERSION_BEFORE";
+        const std::wstring badName = !summary.nonRepairableIndices.empty() && summary.nonRepairableIndices.front() < plan.files.size()
+                                         ? BaseName(plan.files[summary.nonRepairableIndices.front()].targetPath)
+                                         : L"";
+        message = msg::GateDetailPartialUnfixable(report.unfixable, report.localRestored + report.remoteRepaired, badName);
+        return false;
+    }
+
+    if (code) code->clear();
+    message = msg::BatchRepaired(report.localRestored + report.remoteRepaired, report.localRestored, report.remoteRepaired);
     return true;
 }
 

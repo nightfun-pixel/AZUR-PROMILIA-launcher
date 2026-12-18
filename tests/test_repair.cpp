@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "app/headless.h"
 #include "core/backup.h"
 #include "core/fileio.h"
 #include "core/http.h"
@@ -697,5 +698,120 @@ void RunRepairTests() {
         CHECK(!blueward::HasInstallState(fixture.state));
         CHECK(!testutil::Exists(fixture.Slot(3)));
         CHECK(!testutil::Exists(fixture.Temp(3)));
+    }
+    {
+        // [0.2.0] Full-scan CheckBeforeDetailed + cross-revision local original reuse +
+        // RepairBatch + 1-click ApplyInstall: targets 1 and 2 recover from local originals without
+        // downloading, targets 3 and 4 recover from remote server, then install completes.
+        Fixture fixture;
+        int remoteHits = 0;
+        loopback::Server server([&](const loopback::Request& request) {
+            ++remoteHits;
+            return ServeRepair(request, fixture, ServeMode::Pristine);
+        });
+        const std::vector<std::string> remoteList = {testgame::SourceName(3), testgame::SourceName(4)};
+        CHECK_MSG(fixture.Build(L"repair-batch-local", L"3219598", true, server.Url("/repair"), remoteList),
+                  fixture.error);
+
+        // Save target 1 clean original in an OLD revision slot inside originals/index.json,
+        // and target 2 clean original as a sibling .apbak file, then damage targets 1..4.
+        std::wstring oldSlot;
+        std::string oldRel, err;
+        CHECK(blueward::OriginalsPath(fixture.state, "3075915", fixture.Target(1), oldSlot, err));
+        CHECK(blueward::OriginalsRelative("3075915", fixture.Target(1), oldRel, err));
+        CHECK(blueward::MakeDirs(blueward::ParentDir(oldSlot)));
+        CHECK(testutil::Write(oldSlot, fixture.patch.before[1]));
+        blueward::OriginalEntry oldEntry;
+        oldEntry.target = fixture.Target(1);
+        oldEntry.stored = oldRel;
+        oldEntry.beforeSha256 = fixture.patch.manifest.patch.files[1].beforeSha256;
+        oldEntry.beforeSize = fixture.patch.manifest.patch.files[1].beforeSize;
+        oldEntry.revision = "3075915";
+        oldEntry.origin = "old-install";
+        CHECK(blueward::UpsertOriginal(fixture.state, oldEntry, err));
+        CHECK(testutil::Write(fixture.SiblingApbak(2), fixture.patch.before[2]));
+
+        for (std::size_t idx : {1u, 2u, 3u, 4u}) CHECK(fixture.Damage(idx, fixture.Foreign(idx)));
+
+        const blueward::GateSummary summary = blueward::CheckBeforeDetailed(fixture.plan, fixture.state);
+        CHECK(summary.result == blueward::GateResult::NeedsRestore);
+        CHECK(summary.code == "E_VERSION_BEFORE_REPAIRABLE");
+        CHECK(summary.localBackupCount == 2);
+        CHECK(summary.remoteRepairableCount == 2);
+        CHECK(summary.nonRepairableCount == 0);
+        CHECK(summary.beforeCount == 1);
+
+        blueward::WinHttpClient http;
+        std::atomic<bool> cancel{false};
+        blueward::BatchRepairReport rep;
+        std::wstring message;
+        std::string repCode;
+        CHECK_MSG(blueward::RepairBatch(fixture.plan, summary, fixture.state, fixture.backups, http, {}, cancel, rep,
+                                        message, &repCode),
+                  blueward::Narrow(message));
+        CHECK(repCode.empty());
+        CHECK(rep.localRestored == 2);
+        CHECK(rep.remoteRepaired == 2);
+        CHECK(remoteHits == 2);
+        for (std::size_t idx : {1u, 2u, 3u, 4u})
+            CHECK(testutil::Read(fixture.TargetPath(idx)) == fixture.patch.before[idx]);
+
+        const blueward::GateSummary afterRepair = blueward::CheckBeforeDetailed(fixture.plan, fixture.state);
+        CHECK(afterRepair.result == blueward::GateResult::Ok);
+        blueward::InstallReport irep;
+        CHECK_MSG(blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups,
+                                         NotRunning(), irep, message),
+                  blueward::Narrow(message));
+        CHECK(blueward::CheckAfter(fixture.plan));
+    }
+    {
+        // [0.2.0] Headless --install-quiet runner exit codes: 2 (running), 3 (no patch), 0 (batch repair + install).
+        Fixture fixture;
+        std::string patchZipBytes;
+        std::string manifestDoc;
+        loopback::Server server([&](const loopback::Request& request) -> loopback::Reply {
+            if (request.Path() == "/manifest.json") {
+                return loopback::Reply{200, manifestDoc, {}, "application/json"};
+            }
+            if (request.Path() == "/patch.zip") {
+                return loopback::Reply{200, patchZipBytes, {}, "application/zip"};
+            }
+            return ServeRepair(request, fixture, ServeMode::Pristine);
+        });
+        const std::vector<std::string> allSources = {testgame::SourceName(0), testgame::SourceName(1),
+                                                     testgame::SourceName(2), testgame::SourceName(3),
+                                                     testgame::SourceName(4)};
+        CHECK_MSG(fixture.Build(L"headless-quiet", L"3219598", true, server.Url("/repair"), allSources),
+                  fixture.error);
+        patchZipBytes = testutil::Read(fixture.patch.zipPath);
+        blueward::Manifest patchedManifest = fixture.patch.manifest;
+        patchedManifest.patch.url = server.Url("/patch.zip");
+        std::string repairArray;
+        for (std::size_t i = 0; i < patchedManifest.patch.files.size(); ++i) {
+            if (!repairArray.empty()) repairArray += ",";
+            repairArray += RepairEntryJson(patchedManifest.patch.files[i], server.Url("/repair/") + std::to_string(i) + ".r");
+        }
+        manifestDoc = WithPatchRepair(testgame::SerializeManifest(patchedManifest), repairArray);
+
+        blueward::HeadlessOptions opts;
+        opts.gameDir = fixture.patch.gameDir;
+        opts.stateDir = fixture.state;
+        opts.backupsDir = fixture.backups;
+        opts.stagingDir = fixture.staging;
+        opts.downloadsDir = fixture.root + L"\\downloads";
+        opts.feedUrl = server.Url("/manifest.json");
+        blueward::WinHttpClient http;
+
+        opts.gameRunning = [] { return true; };
+        CHECK(blueward::RunInstallQuiet(opts, http).exitCode == 2);
+
+        opts.gameRunning = [] { return false; };
+        opts.launcherRunning = [] { return false; };
+        // Unknown target triggers auto batch-repair -> install -> exit 0.
+        CHECK(fixture.Damage(2, fixture.Foreign(2)));
+        CHECK(blueward::RunInstallQuiet(opts, http).exitCode == 0);
+        CHECK(blueward::CheckAfter(fixture.plan));
+        // Second invocation sees AlreadyInstalled -> exit 0 cleanly.
+        CHECK(blueward::RunInstallQuiet(opts, http).exitCode == 0);
     }
 }

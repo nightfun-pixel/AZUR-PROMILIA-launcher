@@ -43,6 +43,7 @@ struct RevisionInfo {
     std::wstring revision;
     RevisionSource source = RevisionSource::None;
     std::vector<std::wstring> packages;
+    std::map<std::wstring, std::wstring> packageRevisions;
     // True when the delta tree carries at least one manifest: the client has downloaded resources.
     // A builtin-only tree means the game has never finished that download, which is not the same
     // as "no patch for this revision".

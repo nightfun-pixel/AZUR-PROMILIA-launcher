@@ -775,12 +775,12 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
     const std::size_t fileCount = files && files->isArray() ? files->items().size() : 0;
     // Schema 1 keeps the 5..16 window of every launcher ever shipped: 0.1.9 and 0.1.10 refuse a
     // 17th entry with E_MANIFEST_SCHEMA, so a wide set must never be written there.  Schema 2 is
-    // the document those launchers never request, and it carries up to 64 payloads.
+    // the document those launchers never request, and it carries up to 600 payloads.
     const std::size_t payloadLimit = schemaVersion == 2 ? kMaxPayloadsV2 : kMaxPayloads;
     if (!files || !files->isArray() || fileCount < kMinPayloads || fileCount > payloadLimit)
         return fail("E_MANIFEST_SCHEMA",
                     FieldError("patch.files", schemaVersion == 2
-                                                    ? "must list 5 to 64 payloads"
+                                                    ? "must list 5 to 600 payloads"
                                                     : "must list 5 to 16 payloads"));
     std::vector<std::string> sources;
     std::vector<std::string> targets;
@@ -844,7 +844,7 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
                 return fail("E_DELTA_SIZE", FieldError("patch.files[].delta.size", "must be 1..1073741824"));
         }
         totalSize += file.size;
-        if (totalSize > kArchiveSizeLimit) return fail("E_MANIFEST_SCHEMA", "the payloads exceed 2147483648 bytes");
+        if (totalSize > kTotalPayloadSizeLimit) return fail("E_MANIFEST_SCHEMA", "the payloads exceed 8589934592 bytes");
         manifest.patch.files.push_back(std::move(file));
     }
 

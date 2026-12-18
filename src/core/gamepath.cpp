@@ -497,6 +497,9 @@ RevisionInfo DetectLocalRevision(const std::wstring& gameDir) {
     for (const RevisionCandidate& candidate : scan.candidates) {
         if (std::find(info.packages.begin(), info.packages.end(), candidate.package) == info.packages.end())
             info.packages.push_back(candidate.package);
+        auto it = info.packageRevisions.find(candidate.package);
+        if (it == info.packageRevisions.end() || CompareRevision(candidate.revision, it->second) > 0)
+            info.packageRevisions[candidate.package] = candidate.revision;
     }
     std::sort(info.packages.begin(), info.packages.end());
     info.valid = true;

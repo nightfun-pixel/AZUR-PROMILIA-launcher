@@ -85,6 +85,12 @@ void RunConfigTests() {
         CHECK(!blueward::IsValidTelegramUrl("https://t.me/" + std::string(65, 'a')));
         CHECK(blueward::TelegramEnabled("https://t.me/blueward_test"));
         CHECK(!blueward::TelegramEnabled("REPLACE_ME"));
+        CHECK(blueward::IsAllowedExternalUrl("https://t.me/nightwave_ru"));
+        CHECK(blueward::IsAllowedExternalUrl("https://discord.gg/hMuCmrAuw"));
+        CHECK(blueward::IsAllowedExternalUrl("https://github.com/nightfun-pixel/ap-launcher"));
+        CHECK(blueward::IsAllowedExternalUrl("https://blueward.tech"));
+        CHECK(!blueward::IsAllowedExternalUrl("https://evil.example/payload"));
+        CHECK(!blueward::IsAllowedExternalUrl("javascript:alert(1)"));
     }
     {
         CHECK(!blueward::DefaultStateDir().empty());

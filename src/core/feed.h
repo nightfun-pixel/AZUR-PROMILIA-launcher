@@ -23,6 +23,8 @@ struct FeedCheck {
     bool launcherKnown = false;
     LauncherInfo launcher;
     Manifest patchManifest;  // valid only when status == Available
+    bool gameOutdated = false;
+    std::string latestAvailableRevision;
     std::string errorCode;
 };
 

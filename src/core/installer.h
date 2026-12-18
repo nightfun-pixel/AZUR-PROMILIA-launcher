@@ -128,12 +128,45 @@ enum class GateResult { Ok, Missing, AlreadyInstalled, NeedsRestore };
 // vanilla file back; Unknown matches neither identity and is never overwritten.
 enum class TargetState { Before, After, Previous, Unknown };
 
+struct GateSummary {
+    GateResult result = GateResult::Ok;
+    std::string code;
+    std::wstring detail;
+    bool usedManaged = false;
+    int total = 0;
+    int beforeCount = 0;
+    int afterCount = 0;
+    int previousCount = 0;
+    int unknownCount = 0;
+    int missingCount = 0;
+    int localBackupCount = 0;
+    int remoteRepairableCount = 0;
+    int nonRepairableCount = 0;
+    std::uint64_t remoteRepairBytes = 0;
+    std::vector<TargetState> states;
+    std::vector<std::size_t> localBackupIndices;
+    std::vector<std::size_t> remoteRepairIndices;
+    std::vector<std::size_t> nonRepairableIndices;
+};
+
+struct BatchRepairReport {
+    int localRestored = 0;
+    int remoteRepaired = 0;
+    int skipped = 0;
+    int unfixable = 0;
+};
+
+using BatchRepairProgressFn = std::function<bool(int fileIndex, int totalFiles, const std::wstring& basename,
+                                                 bool fromLocal, const char* phase, std::uint64_t doneBytes,
+                                                 std::uint64_t totalBytes)>;
+
 // Gate B: size then SHA-256 for every target in manifest order, with the managed re-install rule.
 // `states`, when given, receives one classification per plan file. AlreadyInstalled means every
 // target is this patch's output; NeedsRestore means `detail` is the complete user-facing sentence
 // naming the file and the restore action.
 GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, std::wstring& detail, std::string* code = nullptr,
                        bool* usedManaged = nullptr, std::vector<TargetState>* states = nullptr);
+GateSummary CheckBeforeDetailed(const InstallPlan& plan, const std::wstring& stateRoot);
 bool CheckAfter(const InstallPlan& plan);
 
 bool UnpackAndVerify(const InstallPlan& plan, const std::wstring& zipPath, const std::wstring& stagingDir, std::string& error,
@@ -150,6 +183,9 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
 bool RepairFile(const InstallPlan& plan, const ResolvedFile& file, const std::wstring& stateRoot,
                 const std::wstring& backupsRoot, HttpClient& http, const ProgressFn& progress,
                 std::atomic<bool>& cancel, std::wstring& message, std::string* code = nullptr);
+bool RepairBatch(const InstallPlan& plan, const GateSummary& summary, const std::wstring& stateRoot,
+                 const std::wstring& backupsRoot, HttpClient& http, const BatchRepairProgressFn& progress,
+                 std::atomic<bool>& cancel, BatchRepairReport& report, std::wstring& message, std::string* code = nullptr);
 
 bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot, const RunningProbe& gameRunning,
                     std::wstring& message, std::string* code = nullptr);

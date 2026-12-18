@@ -17,9 +17,10 @@ inline constexpr const char* kFeedUrl =
 inline constexpr const char* kLauncherExeUrl =
     "https://github.com/nightfun-pixel/ap-launcher/releases/latest/download/BLUEWARD.exe";
 
-inline constexpr std::uint64_t kManifestLimit = 262144;
+inline constexpr std::uint64_t kManifestLimit = 2u << 20;
 inline constexpr std::uint64_t kLauncherSizeLimit = 67108864;
 inline constexpr std::uint64_t kArchiveSizeLimit = 2147483648ull;
+inline constexpr std::uint64_t kTotalPayloadSizeLimit = 8ull << 30;
 inline constexpr std::uint64_t kPayloadSizeLimit = 1073741824ull;
 
 struct LauncherInfo {
@@ -91,10 +92,10 @@ struct Manifest {
 // [A-Za-z0-9][A-Za-z0-9._-]{0,63}; it must be unique, and targets are validated separately.
 // Schema 1 keeps the window every shipped launcher has: 0.1.9 and 0.1.10 refuse a 17th entry
 // before they read the launcher block, which is why the publisher never writes a wide document
-// as schema 1. Schema 2 is the delta document those parsers never request and carries up to 64.
+// as schema 1. Schema 2 is the delta document those parsers never request and carries up to 600.
 inline constexpr std::size_t kMinPayloads = 5;
 inline constexpr std::size_t kMaxPayloads = 16;
-inline constexpr std::size_t kMaxPayloadsV2 = 64;
+inline constexpr std::size_t kMaxPayloadsV2 = 600;
 bool IsPayloadSourceName(std::string_view name);
 
 // Schema 1, 5 to 16 payloads, safe targets under AzurPromiliaJP_Data/, canonical URLs,

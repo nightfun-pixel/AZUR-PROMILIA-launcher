@@ -137,7 +137,7 @@ void RunFeedTests() {
         CHECK(check.status == blueward::FeedStatus::NoPatch);
         CHECK(!check.launcherKnown);
         CHECK(check.patchManifest.patch.files.empty());
-        CHECK(server.Count() == 3);
+        CHECK(server.Count() == 4);
         CHECK(!blueward::HasInstallState(testutil::Path(L"feed-state")));
         for (std::size_t i = 0; i < fixture.before.size(); ++i)
             CHECK(testutil::Read(testgame::TargetPath(fixture.gameDir, i)) == fixture.before[i]);
@@ -251,14 +251,16 @@ void RunFeedTests() {
         view.latestLauncher = L"0.1.1";
         const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
         CHECK(model.status == blueward::msg::NoPatch(L"3273853"));
-        CHECK(model.subtitle == L"Клиент 1.0.2 · Ресурсы 3273853");
-        const blueward::ui::UiButton* install = Find(model, L"install");
-        CHECK(install != nullptr);
-        CHECK(install && !install->enabled);
+        CHECK(model.subtitle == L"Клиент 1.0.2 · Ревизия 3273853");
+        const blueward::ui::UiButton* play = Find(model, L"play");
+        CHECK(play != nullptr);
+        CHECK(play && play->enabled && play->primary);
+        CHECK(Find(model, L"install") == nullptr);
         const blueward::ui::UiButton* update = Find(model, L"update");
         CHECK(update != nullptr);
         CHECK(update && update->enabled);
-        const blueward::ui::UiRow* state = FindRow(model, L"Проверка");
+        const blueward::ui::UiModel files = blueward::ui::BuildFiles(view);
+        const blueward::ui::UiRow* state = FindRow(files, L"Пакет перевода");
         CHECK(state != nullptr);
         CHECK(state && state->value == L"Патч не выпущен для 3273853");
     }
@@ -347,5 +349,37 @@ void RunFeedTests() {
             blueward::FetchFeed(http, "3273853", check, error, server.Url("/latest/download/manifest.json"));
         CHECK(status == blueward::FeedStatus::Error);
         CHECK(!error.empty());
+    }
+    {
+        // feed-index.json detects an outdated client revision numerically (e.g. 3421686 < 35381908,
+        // and 35107087 < 35381908), whereas a newer revision (36000000) is not flagged outdated.
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == "/latest/download/manifest.json") reply.body = latestBody;
+            else if (request.Path() == "/latest/download/feed-index.json")
+                reply.body = R"({"schema":1,"latest_revision":"35381908"})";
+            else reply.status = 404;
+            return reply;
+        });
+        blueward::WinHttpClient http;
+        blueward::FeedCheck check;
+        error.clear();
+        const blueward::FeedStatus sOutdated7 =
+            blueward::FetchFeed(http, "3421686", check, error, server.Url("/latest/download/manifest.json"));
+        CHECK(sOutdated7 == blueward::FeedStatus::NoPatch);
+        CHECK(check.gameOutdated);
+        CHECK(check.latestAvailableRevision == "35381908");
+
+        const blueward::FeedStatus sOutdated8 =
+            blueward::FetchFeed(http, "35107087", check, error, server.Url("/latest/download/manifest.json"));
+        CHECK(sOutdated8 == blueward::FeedStatus::NoPatch);
+        CHECK(check.gameOutdated);
+        CHECK(check.latestAvailableRevision == "35381908");
+
+        const blueward::FeedStatus sNewer =
+            blueward::FetchFeed(http, "36000000", check, error, server.Url("/latest/download/manifest.json"));
+        CHECK(sNewer == blueward::FeedStatus::NoPatch);
+        CHECK(!check.gameOutdated);
+        CHECK(check.latestAvailableRevision == "35381908");
     }
 }

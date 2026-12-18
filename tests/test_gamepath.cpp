@@ -498,4 +498,23 @@ void RunGamePathTests() {
         CHECK(info.revision == L"3299062");
         CHECK(info.resourcesDownloaded);
     }
+    {
+        // 0.2.0: mixed delta revisions across packages (e.g. default=3538223, raw_base=35381908)
+        // track per-package revisions while selecting the highest revision.
+        testgame::Synthetic tree;
+        CHECK(build(L"ci-06-mixed-revs", tree));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"35381908"));
+        CHECK(testgame::WriteDeltaManifestRaw(tree.gameDir, L"default_package", L"3538223",
+                                              testgame::DeltaManifestBytes("default_package", "3538223")));
+        const std::wstring oldManifest = testgame::DeltaManifestPath(tree.gameDir, L"default_package", L"35381908");
+        CHECK(blueward::RemoveFile(oldManifest));
+        CHECK(blueward::RemoveFile(oldManifest.substr(0, oldManifest.size() - 6) + L".hash"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"35381908");
+        auto itDef = info.packageRevisions.find(L"default_package");
+        auto itRaw = info.packageRevisions.find(L"raw_base_package");
+        CHECK(itDef != info.packageRevisions.end() && itDef->second == L"3538223");
+        CHECK(itRaw != info.packageRevisions.end() && itRaw->second == L"35381908");
+    }
 }

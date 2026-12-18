@@ -151,14 +151,14 @@ inline std::string SerializeManifest(const blueward::Manifest& manifest) {
 }
 
 // Builds <root>\AZUPRO_JP with the game marker, the version files and `payloadCount` original
-// targets (5..64), plus <root>\patch.zip and a parsed manifest that describes them.
+// targets (5..600), plus <root>\patch.zip and a parsed manifest that describes them.
 // `deferParse` is for the delta builder: a 29-payload document is schema 2, which cannot be
 // written as schema 1, so BuildDelta fills the delta blocks and parses once at the end.
 inline bool Build(const std::wstring& root, const std::wstring& revision, Synthetic& out, std::string& error,
                   std::size_t payloadCount = 5, bool deferParse = false) {
     out = {};
     if (payloadCount < blueward::kMinPayloads || payloadCount > blueward::kMaxPayloadsV2) {
-        error = "the synthetic payload count is outside 5..64";
+        error = "the synthetic payload count is outside 5..600";
         return false;
     }
     out.root = root;

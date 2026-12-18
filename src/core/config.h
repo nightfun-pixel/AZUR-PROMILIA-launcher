@@ -28,6 +28,7 @@ struct Config {
 
 bool IsValidTelegramUrl(std::string_view url);
 bool TelegramEnabled(std::string_view url);
+bool IsAllowedExternalUrl(std::string_view url);
 
 std::wstring DefaultStateDir();    // %LOCALAPPDATA%\BLUEWARD
 std::wstring DefaultLogsDir();     // state\logs

@@ -1,6 +1,9 @@
 #include "core/feed.h"
 
+#include <cstdlib>
 #include <utility>
+
+#include "core/json.h"
 
 namespace blueward {
 
@@ -67,6 +70,34 @@ bool FetchJson(HttpClient& http, const std::string& url, std::string& body, int&
         return false;
     }
     return true;
+}
+
+std::string FeedIndexUrlForLatest(std::string_view latestUrl) {
+    const std::string_view suffix = "/manifest.json";
+    if (latestUrl.size() <= suffix.size() ||
+        latestUrl.compare(latestUrl.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        return {};
+    }
+    return std::string(latestUrl.substr(0, latestUrl.size() - suffix.size())) + "/feed-index.json";
+}
+
+void ProbeFeedIndex(HttpClient& http, std::string_view latestUrl, std::string_view localRevision, FeedCheck& out) {
+    if (!Digits(localRevision)) return;
+    const std::string indexUrl = FeedIndexUrlForLatest(latestUrl);
+    if (indexUrl.empty()) return;
+    std::string body, err;
+    int status = 0;
+    if (!FetchJson(http, indexUrl, body, status, err)) return;
+    Json doc;
+    if (!ParseJson(body, doc, err) || !doc.isObject()) return;
+    const Json* schema = doc.Find("schema");
+    const Json* latest = doc.Find("latest_revision");
+    if (!schema || !schema->isInteger() || schema->asInt() != 1) return;
+    if (!latest || !latest->isString() || !Digits(latest->asString())) return;
+    out.latestAvailableRevision = latest->asString();
+    const std::uint64_t localNum = std::strtoull(std::string(localRevision).c_str(), nullptr, 10);
+    const std::uint64_t latestNum = std::strtoull(out.latestAvailableRevision.c_str(), nullptr, 10);
+    out.gameOutdated = localNum < latestNum;
 }
 
 }  // namespace
@@ -164,6 +195,7 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
         out.status = FeedStatus::Available;
         return out.status;
     }
+    ProbeFeedIndex(http, latestUrl, localRevision, out);
     out.status = FeedStatus::NoPatch;
     return out.status;
 }

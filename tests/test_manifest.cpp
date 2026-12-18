@@ -231,11 +231,17 @@ void RunManifestTests() {
         CHECK_MSG(blueward::ParseManifest(sixtyFour, manifest, error), error);
         CHECK(manifest.patch.files.size() == 64);
 
-        const std::string sixtyFive = manifestdoc::Build(
-            {.revision = "3299100", .launcherVersion = "0.1.11", .files = 65, .schema = 2});
+        const std::string sixHundred = manifestdoc::Build(
+            {.revision = "3299100", .launcherVersion = "0.2.0", .files = 600, .schema = 2});
+        error.clear();
+        CHECK_MSG(blueward::ParseManifest(sixHundred, manifest, error), error);
+        CHECK(manifest.patch.files.size() == 600);
+
+        const std::string sixHundredOne = manifestdoc::Build(
+            {.revision = "3299100", .launcherVersion = "0.2.0", .files = 601, .schema = 2});
         error.clear();
         code.clear();
-        CHECK(!blueward::ParseManifest(sixtyFive, manifest, error, &code));
+        CHECK(!blueward::ParseManifest(sixHundredOne, manifest, error, &code));
         CHECK(code == "E_MANIFEST_SCHEMA");
     }
     {

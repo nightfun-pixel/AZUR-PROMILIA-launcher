@@ -62,13 +62,13 @@ void RunZipTests() {
         CHECK(Extract(zip7, Five(), testutil::Path(L"zip-seven-out"), error, &code));
         CHECK(code.empty());
 
-        std::vector<testzip::Item> sixtyFive;
-        for (int i = 0; i < 65; ++i)
-            sixtyFive.push_back(Item("file" + std::to_string(i) + ".txt", "data"));
-        const std::wstring zip65 = testutil::Path(L"zip-sixty-five.zip");
-        CHECK(testzip::Write(zip65, sixtyFive, error));
+        std::vector<testzip::Item> overCap;
+        for (int i = 0; i < 601; ++i)
+            overCap.push_back(Item("file" + std::to_string(i) + ".txt", "data"));
+        const std::wstring zipOverCap = testutil::Path(L"zip-601.zip");
+        CHECK(testzip::Write(zipOverCap, overCap, error));
         code.clear();
-        CHECK(!Extract(zip65, Five(), testutil::Path(L"zip-sixty-five-out"), error, &code));
+        CHECK(!Extract(zipOverCap, Five(), testutil::Path(L"zip-601-out"), error, &code));
         CHECK(code == "E_ZIP_COUNT");
 
         const std::wstring zip4 = testutil::Path(L"zip-four.zip");
@@ -104,9 +104,8 @@ void RunZipTests() {
             CHECK(testutil::Read(dest + L"\\" + blueward::Widen(ten[i])) == items[i].data);
     }
     {
-        // r16: the wide set.  29 entries (the geometry release) and the full 64-entry window
-        // extract completely; the 65th entry is the first one the reader refuses.
-        for (std::size_t count : {std::size_t{29}, std::size_t{64}}) {
+        // 0.2.0: the widened set up to 600 entries extracts completely; 601 is refused above.
+        for (std::size_t count : {std::size_t{29}, std::size_t{64}, std::size_t{600}}) {
             std::vector<std::string> names;
             std::vector<testzip::Item> items;
             for (std::size_t i = 0; i < count; ++i) {
