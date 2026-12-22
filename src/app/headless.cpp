@@ -88,7 +88,7 @@ HeadlessResult RunInstallQuiet(const HeadlessOptions& options, HttpClient& http)
         return out;
     }
     if (summary.result == GateResult::NeedsRestore) {
-        if (summary.nonRepairableCount > 0 || summary.missingCount > 0 ||
+        if (summary.nonRepairableCount > 0 || summary.unfixableMissingCount > 0 ||
             (summary.localBackupCount == 0 && summary.remoteRepairableCount == 0)) {
             out.exitCode = 4;
             out.errorCode = summary.code.empty() ? "E_VERSION_BEFORE" : summary.code;
@@ -98,7 +98,7 @@ HeadlessResult RunInstallQuiet(const HeadlessOptions& options, HttpClient& http)
         std::atomic<bool> cancel{false};
         BatchRepairReport rep;
         std::string repCode;
-        if (!RepairBatch(plan, summary, options.stateDir, options.backupsDir, http, {}, cancel, rep, out.message, &repCode)) {
+        if (!RepairBatch(plan, summary, options.stateDir, options.backupsDir, http, {}, cancel, rep, out.message, &repCode, runningAny)) {
             out.exitCode = 4;
             out.errorCode = repCode;
             return out;

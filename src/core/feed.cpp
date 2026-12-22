@@ -22,6 +22,8 @@ bool Digits(std::string_view value) {
 // patch.files[].  An explicit repair array (if a future document carries one) always wins.
 void AddImplicitRepair(Manifest& manifest) {
     if (manifest.schema != 2 || !manifest.patch.repair.empty()) return;
+    // New feeds rely on the launcher's verified CDN routes. Only legacy packs live on GitHub.
+    if (CompareVersions(manifest.launcher.version, "0.2.1") >= 0) return;
     const std::string prefix = "https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-" +
                                manifest.patch.resourceRevision + "/";
     for (const PatchFile& file : manifest.patch.files) {

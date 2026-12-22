@@ -17,6 +17,8 @@ namespace {
 
 const char* kDataPrefix = "AzurPromiliaJP_Data/";
 const char* kReleasePrefix = "https://github.com/nightfun-pixel/ap-launcher/releases/";
+const char* kGameCdnBaseUrl =
+    "https://launcher-pkg-azupro-jp.yo-star.com/AZUPRO_JP-1.0.2-game/";
 
 bool IsDigits(std::string_view value, std::size_t maxLength) {
     if (value.empty() || value.size() > maxLength) return false;
@@ -347,6 +349,115 @@ bool TargetRules(std::string_view target, std::string& why, bool checkReserved) 
     return true;
 }
 
+bool ValidBundleBasename(std::string_view name, std::string& why) {
+    if (name.size() < 3 || name.size() > 130 || name.compare(name.size() - 2, 2, ".r") != 0) {
+        why = "a CDN bundle name must be [a-z0-9]+.r";
+        return false;
+    }
+    for (const char c : name.substr(0, name.size() - 2)) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+            why = "a CDN bundle name must be [a-z0-9]+.r";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool PlainPackageToken(std::string_view package) {
+    if (package.empty() || package.size() > 64) return false;
+    for (const char c : package) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+
+bool ManifestPackageBasename(std::string_view name) {
+    const std::string_view prefix = "0release_default_package_";
+    if (name.rfind(prefix, 0) != 0) return false;
+    const std::string_view rest = name.substr(prefix.size());
+    std::size_t suffix = 0;
+    if (rest.size() > 6 && rest.compare(rest.size() - 6, 6, ".bytes") == 0)
+        suffix = 6;
+    else if (rest.size() > 5 && rest.compare(rest.size() - 5, 5, ".hash") == 0)
+        suffix = 5;
+    else
+        return false;
+    return IsDigits(rest.substr(0, rest.size() - suffix), 12);
+}
+
+bool StreamingAssetsTarget(std::string_view target, std::string& why) {
+    const std::string_view prefix = "AzurPromiliaJP_Data/StreamingAssets/.res/";
+    if (target.rfind(prefix, 0) != 0) {
+        why = "only a StreamingAssets/.res target under AzurPromiliaJP_Data/ is eligible";
+        return false;
+    }
+    const std::string_view rest = target.substr(prefix.size());
+    const std::size_t slash = rest.find('/');
+    if (slash == std::string_view::npos || !PlainPackageToken(rest.substr(0, slash))) {
+        why = "the StreamingAssets target package is not a plain token";
+        return false;
+    }
+    const std::string_view name = rest.substr(slash + 1);
+    if (name.find('/') != std::string_view::npos) {
+        why = "the StreamingAssets target must end at its basename";
+        return false;
+    }
+    if (!ValidBundleBasename(name, why)) return false;
+    return true;
+}
+
+bool ManifestFilesTarget(std::string_view target, std::string& basename, std::string& why) {
+    basename.clear();
+    why.clear();
+    const std::string_view prefix = "AzurPromiliaJP_Data/.res/default_package/ManifestFiles/";
+    if (target.rfind(prefix, 0) != 0) {
+        why = "only a default_package ManifestFiles target is eligible";
+        return false;
+    }
+    const std::string_view name = target.substr(prefix.size());
+    if (name.find('/') != std::string_view::npos || !ManifestPackageBasename(name)) {
+        why = "a ManifestFiles target must be 0release_default_package_<revision>.bytes or .hash";
+        return false;
+    }
+    basename = std::string(name);
+    return true;
+}
+
+bool DeltaBundleTarget(std::string_view target, std::string& basename, std::string& why) {
+    basename.clear();
+    why.clear();
+    const std::string_view prefix = "AzurPromiliaJP_Data/.res/";
+    if (target.rfind(prefix, 0) != 0) {
+        why = "only a delta AzurPromiliaJP_Data/.res target is eligible";
+        return false;
+    }
+    const std::string_view rest = target.substr(prefix.size());
+    const std::size_t first = rest.find('/');
+    if (first == std::string_view::npos) {
+        why = "the delta target is not inside a package";
+        return false;
+    }
+    const std::string_view package = rest.substr(0, first);
+    if (!PlainPackageToken(package)) {
+        why = "the delta package name is not a plain token";
+        return false;
+    }
+    const std::string_view afterPackage = rest.substr(first + 1);
+    const std::size_t second = afterPackage.find('/');
+    if (second == std::string_view::npos || afterPackage.substr(0, second) != "BundleFiles") {
+        why = "only a delta BundleFiles target is eligible";
+        return false;
+    }
+    const std::string_view name = afterPackage.substr(second + 1);
+    if (name.find('/') != std::string_view::npos) {
+        why = "the delta BundleFiles target must end at its basename";
+        return false;
+    }
+    if (!ValidBundleBasename(name, why)) return false;
+    basename = std::string(name);
+    return true;
+}
+
 }  // namespace
 
 bool IsPayloadSourceName(std::string_view name) { return PayloadSourceRules(name); }
@@ -477,6 +588,8 @@ bool IsCanonicalManifestUrlV2ForRevision(std::string_view url, std::string_view 
 }
 
 bool IsAllowedDownloadUrl(std::string_view url, std::string& why) {
+    std::string cdnWhy;
+    if (IsAllowedCdnRepairUrl(url, cdnWhy)) return true;
     const UrlParts parts = SplitUrl(url);
     if (!parts.valid) {
         why = "not a valid http or https address";
@@ -547,7 +660,80 @@ bool IsAllowedDownloadUrl(std::string_view url, std::string& why) {
     return false;
 }
 
+bool IsAllowedCdnRepairUrl(std::string_view url, std::string& why) {
+    const UrlParts parts = SplitUrl(url);
+    if (!parts.valid) {
+        why = "not a valid http or https address";
+        return false;
+    }
+    if (parts.scheme != "https") {
+        why = "the CDN repair URL must use HTTPS";
+        return false;
+    }
+    if (parts.host != "pjs-static.azurpromilia.jp" &&
+        parts.host != "launcher-pkg-azupro-jp.yo-star.com") {
+        why = "only the official pjs-static.azurpromilia.jp and launcher-pkg-azupro-jp.yo-star.com CDN hosts are allowed";
+        return false;
+    }
+    if (!StandardHttpsPort(parts)) {
+        why = "the CDN repair URL must use port 443";
+        return false;
+    }
+    if (parts.credentials || parts.trailingDot || parts.ipLiteral || parts.hasQuery || parts.hasFragment) {
+        why = "a CDN repair URL with userinfo, an IP literal, a trailing dot, a query or a fragment is refused";
+        return false;
+    }
+    if (parts.host == "pjs-static.azurpromilia.jp") {
+        const std::string_view prefix = "/project-3/jp/windows/";
+        if (parts.path.size() <= prefix.size() || parts.path.compare(0, prefix.size(), prefix) != 0) {
+            why = "the pjs-static CDN repair URL must stay under /project-3/jp/windows/";
+            return false;
+        }
+        const std::string_view name = std::string_view(parts.path).substr(prefix.size());
+        if (name.find('/') != std::string_view::npos) {
+            why = "the pjs-static CDN repair URL must name one file directly below the prefix";
+            return false;
+        }
+        std::string ignored;
+        if (!ValidBundleBasename(name, ignored) && !ManifestPackageBasename(name)) {
+            why = "a pjs-static CDN repair name must be [a-z0-9]+.r or 0release_default_package_<revision>.bytes/.hash";
+            return false;
+        }
+        return true;
+    }
+    const std::string_view prefix = "/AZUPRO_JP-1.0.2-game/";
+    if (parts.path.size() <= prefix.size() || parts.path.compare(0, prefix.size(), prefix) != 0) {
+        why = "the launcher-pkg CDN repair URL must stay under /AZUPRO_JP-1.0.2-game/";
+        return false;
+    }
+    const std::string_view relative = std::string_view(parts.path).substr(prefix.size());
+    if (relative == "AzurPromiliaJP_Data/resources.assets") return true;
+    if (StreamingAssetsTarget(relative, why)) return true;
+    why = "the launcher-pkg CDN repair URL must name resources.assets or a StreamingAssets/.res bundle";
+    return false;
+}
+
+bool IsDeltaBundleTarget(std::string_view target, std::string& why) {
+    std::string basename;
+    return DeltaBundleTarget(target, basename, why);
+}
+
+std::string CdnRepairUrlForTarget(std::string_view target) {
+    std::string basename, why;
+    if (DeltaBundleTarget(target, basename, why))
+        return std::string(kCdnRepairBaseUrl) + basename;
+    if (ManifestFilesTarget(target, basename, why))
+        return std::string(kCdnRepairBaseUrl) + basename;
+    if (target == "AzurPromiliaJP_Data/resources.assets")
+        return std::string(kGameCdnBaseUrl) + "AzurPromiliaJP_Data/resources.assets";
+    if (StreamingAssetsTarget(target, why))
+        return std::string(kGameCdnBaseUrl) + std::string(target);
+    return {};
+}
+
 bool IsAllowedRepairUrl(std::string_view url, std::string& why) {
+    std::string cdnWhy;
+    if (IsAllowedCdnRepairUrl(url, cdnWhy)) return true;
     if (!IsAllowedDownloadUrl(url, why)) return false;
     const UrlParts parts = SplitUrl(url);
     std::string path = LowerAscii(parts.path);
@@ -581,10 +767,11 @@ bool IsAllowedRedirectUrl(std::string_view url, std::string& why) {
     }
     // Exact hosts only. GitHub redirects release assets to release-assets.githubusercontent.com;
     // a suffixed lookalike such as release-assets.githubusercontent.com.evil is a different host
-    // and is refused below.
+    // and is refused below. The official CDN is accepted only for its exact repair file path.
     if (parts.host == "github.com" || parts.host == "objects.githubusercontent.com" ||
         parts.host == "release-assets.githubusercontent.com")
         return true;
+    if (IsAllowedCdnRepairUrl(url, why)) return true;
     why = "redirect host " + parts.host + " is not allowed";
     return false;
 }
@@ -873,6 +1060,14 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
             std::string why;
             if (!url || !url->isString() || !IsAllowedRepairUrl(url->asString(), why))
                 return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].url", why.c_str()));
+            std::string cdnWhy;
+            if (IsAllowedCdnRepairUrl(url->asString(), cdnWhy)) {
+                if (schemaVersion != 2)
+                    return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].url", "the official CDN repair URL requires schema 2"));
+                if (CdnRepairUrlForTarget(file->target) != url->asString())
+                    return fail("E_MANIFEST_REPAIR",
+                                FieldError("patch.repair[].url", "must be the official CDN URL derived from the payload's target"));
+            }
             entry.url = url->asString();
             if (!Hex64(item.Find("sha256"), entry.sha256))
                 return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].sha256", "must be 64 lower-case hex characters"));

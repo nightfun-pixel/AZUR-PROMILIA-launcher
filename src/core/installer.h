@@ -65,13 +65,18 @@ struct InstallPlan {
     std::uint64_t zipSize = 0;
     std::string zipSha256;
     std::string archiveUrl;  // the archive the UI downloads: delta when offered, else the full one
+    int schema = 0;          // the manifest schema this plan was built from
     bool deltaArchive = false;
     bool hasFallback = false;
     std::string fallbackUrl, fallbackSha256;
     std::uint64_t fallbackSize = 0;
     std::wstring gameDir, resRoot;
     std::vector<ResolvedFile> files;
-    std::vector<RepairEntry> repair;  // patch.repair, copied from the manifest
+    std::vector<RepairEntry> repair;     // patch.repair, copied from the manifest
+    // Schema-2 official JP CDN repair entries for delta BundleFiles targets, derived from the
+    // target's validated basename only when the installed revision matches. Preferred over
+    // `repair`; a failed CDN attempt falls back to the existing GitHub repair entry.
+    std::vector<RepairEntry> cdnRepair;
     std::string errorCode;
 };
 
@@ -139,6 +144,7 @@ struct GateSummary {
     int previousCount = 0;
     int unknownCount = 0;
     int missingCount = 0;
+    int unfixableMissingCount = 0;
     int localBackupCount = 0;
     int remoteRepairableCount = 0;
     int nonRepairableCount = 0;
@@ -147,6 +153,7 @@ struct GateSummary {
     std::vector<std::size_t> localBackupIndices;
     std::vector<std::size_t> remoteRepairIndices;
     std::vector<std::size_t> nonRepairableIndices;
+    std::vector<std::size_t> unfixableMissingIndices;
 };
 
 struct BatchRepairReport {
@@ -175,17 +182,21 @@ bool UnpackAndVerify(const InstallPlan& plan, const std::wstring& zipPath, const
 bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const std::wstring& stagingDir, const std::wstring& stateRoot,
                   const std::wstring& backupsRoot, const InstallOptions& options, InstallReport& report, std::wstring& message);
 
-// Repair one Unknown target from the manifest's patch.repair entry: download the pristine bytes,
-// verify size and SHA-256 against the before identity, keep the verified file as the original
-// (.apbak plus index.json), then replace the target through the same `.blueward-new` path as an
-// install. The unknown bytes are never copied into the backup. Codes: E_REPAIR_NONE,
-// E_REPAIR_URL, E_REPAIR_DOWNLOAD, E_REPAIR_SIZE, E_REPAIR_HASH, E_REPAIR_WRITE.
+// Repair one Unknown or missing target from the preferred repair source: the official JP CDN for
+// schema-2 delta BundleFiles matching the installed revision, then the manifest's existing
+// GitHub repair entry as fallback. Download pristine bytes, verify size and SHA-256 against the
+// before identity, keep the verified file as the original (.apbak plus index.json), then replace
+// the target through the same `.blueward-new` path as an install. The unknown bytes are never
+// copied into the backup. Codes: E_REPAIR_NONE, E_REPAIR_URL, E_REPAIR_DOWNLOAD, E_REPAIR_SIZE,
+// E_REPAIR_HASH, E_REPAIR_WRITE, E_GAME_RUNNING, E_LAUNCHER_RUNNING.
 bool RepairFile(const InstallPlan& plan, const ResolvedFile& file, const std::wstring& stateRoot,
                 const std::wstring& backupsRoot, HttpClient& http, const ProgressFn& progress,
-                std::atomic<bool>& cancel, std::wstring& message, std::string* code = nullptr);
+                std::atomic<bool>& cancel, std::wstring& message, std::string* code = nullptr,
+                const RunningProbe& gameRunning = {});
 bool RepairBatch(const InstallPlan& plan, const GateSummary& summary, const std::wstring& stateRoot,
                  const std::wstring& backupsRoot, HttpClient& http, const BatchRepairProgressFn& progress,
-                 std::atomic<bool>& cancel, BatchRepairReport& report, std::wstring& message, std::string* code = nullptr);
+                 std::atomic<bool>& cancel, BatchRepairReport& report, std::wstring& message, std::string* code = nullptr,
+                 const RunningProbe& gameRunning = {});
 
 bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot, const RunningProbe& gameRunning,
                     std::wstring& message, std::string* code = nullptr);

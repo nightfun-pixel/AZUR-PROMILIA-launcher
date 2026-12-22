@@ -206,7 +206,11 @@ HttpResult Once(const std::string& url, const std::vector<HttpHeader>& headers, 
 bool IsAllowedUrl(const std::string& url, std::string& why) {
     std::string loopbackWhy;
     if (IsLoopbackUrl(url, loopbackWhy)) return true;
-    return IsAllowedDownloadUrl(url, why);
+    if (IsAllowedDownloadUrl(url, why)) return true;
+#ifndef BLUEWARD_LEGACY_FEED
+    if (IsAllowedCdnRepairUrl(url, why)) return true;
+#endif
+    return false;
 }
 
 HttpResult WinHttpClient::Get(const std::string& url, const std::vector<HttpHeader>& headers, const HeadersHandler& onHeaders,

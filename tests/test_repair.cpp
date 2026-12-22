@@ -37,6 +37,7 @@
 #include "core/manifest.h"
 #include "core/messages.h"
 #include "core/text.h"
+#include "core/zip.h"
 
 namespace {
 
@@ -191,6 +192,46 @@ loopback::Reply ServeRepair(const loopback::Request& request, const Fixture& fix
     return reply;
 }
 
+// A valid gzip member with stored DEFLATE blocks; corruptCrc/corruptSize poison the trailer.
+std::string GzipStoredBytes(const std::string& data, bool corruptCrc = false, bool corruptSize = false) {
+    std::string out;
+    out.push_back('\x1f');
+    out.push_back('\x8b');
+    out.push_back('\x08');
+    out.push_back('\x00');
+    out.append(4, '\0');
+    out.push_back('\x00');
+    out.push_back('\x03');
+    if (data.empty()) {
+        out.push_back('\x01');
+        out.append(4, '\0');
+        out[out.size() - 1] = '\xff';
+        out[out.size() - 2] = '\xff';
+        out.push_back('\xff');
+        out.push_back('\xff');
+    }
+    for (std::size_t at = 0; at < data.size();) {
+        const std::size_t chunk = std::min<std::size_t>(65535, data.size() - at);
+        const bool final = at + chunk >= data.size();
+        out.push_back(static_cast<char>(final ? 0x01 : 0x00));
+        const std::uint16_t len = static_cast<std::uint16_t>(chunk);
+        const std::uint16_t nlen = static_cast<std::uint16_t>(~len);
+        out.push_back(static_cast<char>(len & 0xFF));
+        out.push_back(static_cast<char>((len >> 8) & 0xFF));
+        out.push_back(static_cast<char>(nlen & 0xFF));
+        out.push_back(static_cast<char>((nlen >> 8) & 0xFF));
+        out.append(data, at, chunk);
+        at += chunk;
+    }
+    std::uint32_t crc = blueward::Crc32(data.data(), data.size());
+    if (corruptCrc) crc ^= 1u;
+    std::uint32_t size = static_cast<std::uint32_t>(data.size());
+    if (corruptSize) size ^= 1u;
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((crc >> (8 * i)) & 0xFF));
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((size >> (8 * i)) & 0xFF));
+    return out;
+}
+
 }  // namespace
 
 void RunRepairTests() {
@@ -327,7 +368,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                    message, &code));
+                                    message, &code, NotRunning().gameRunning));
         CHECK(code == "E_REPAIR_NONE");
         CHECK(!message.empty());
         CHECK(server.Count() == 0);
@@ -362,7 +403,7 @@ void RunRepairTests() {
                                            phases.push_back(phase);
                                            return true;
                                        },
-                                       cancel, message, &code),
+                                       cancel, message, &code, NotRunning().gameRunning),
                   blueward::Narrow(message));
         CHECK(code.empty());
         CHECK(!message.empty());
@@ -400,7 +441,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK_MSG(blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                       message, &code),
+                                       message, &code, NotRunning().gameRunning),
                   blueward::Narrow(message));
         CHECK(code.empty());
         CHECK(testutil::Read(fixture.Slot(1)) == fixture.patch.before[1]);
@@ -435,7 +476,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK_MSG(blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                       message, &code),
+                                       message, &code, NotRunning().gameRunning),
                   blueward::Narrow(message));
         CHECK(testutil::Read(fixture.Slot(1)) == fixture.patch.before[1]);
         CHECK(testutil::HashFile(fixture.Slot(1)) == fixture.patch.manifest.patch.files[1].beforeSha256);
@@ -467,7 +508,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                    message, &code));
+                                    message, &code, NotRunning().gameRunning));
         CHECK(code == "E_REPAIR_HASH");
         CHECK(!message.empty());
         CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
@@ -495,7 +536,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                    message, &code));
+                                    message, &code, NotRunning().gameRunning));
         CHECK(code == "E_REPAIR_SIZE");
         CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
         CHECK(!testutil::Exists(fixture.Slot(1)));
@@ -517,7 +558,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                    message, &code));
+                                    message, &code, NotRunning().gameRunning));
         CHECK(code == "E_REPAIR_DOWNLOAD");
         CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
         CHECK(!testutil::Exists(fixture.Slot(1)));
@@ -557,7 +598,7 @@ void RunRepairTests() {
             std::atomic<bool> cancel{false};
             std::wstring message;
             std::string code;
-            CHECK(!blueward::RepairFile(plan, plan.files[1], fixture.state, fixture.backups, http, {}, cancel, message, &code));
+            CHECK(!blueward::RepairFile(plan, plan.files[1], fixture.state, fixture.backups, http, {}, cancel, message, &code, NotRunning().gameRunning));
             CHECK(code == "E_REPAIR_URL");
             CHECK(server.Count() == 0);
             CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
@@ -589,7 +630,7 @@ void RunRepairTests() {
                 }
                 return true;
             },
-            cancel, message, &code);
+            cancel, message, &code, NotRunning().gameRunning);
         CHECK(!ok);
         CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
         CHECK(!testutil::Exists(fixture.Slot(1)));
@@ -617,7 +658,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string code;
         CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                    message, &code));
+                                    message, &code, NotRunning().gameRunning));
         CHECK(code == "E_REPAIR_WRITE");
         if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
         CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
@@ -665,7 +706,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string repairCode;
         CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[3], fixture.state, fixture.backups, http, {}, cancel,
-                                    message, &repairCode));
+                                    message, &repairCode, NotRunning().gameRunning));
         CHECK(repairCode == "E_REPAIR_NONE");
         CHECK(testutil::Read(fixture.TargetPath(3)) == foreign3);
         CHECK(!testutil::Exists(fixture.Slot(3)));
@@ -677,7 +718,7 @@ void RunRepairTests() {
         repairCode.clear();
         message.clear();
         CHECK_MSG(blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
-                                       message, &repairCode),
+                                       message, &repairCode, NotRunning().gameRunning),
                   blueward::Narrow(message));
         CHECK(repairCode.empty());
         CHECK(testutil::Read(fixture.TargetPath(1)) == fixture.patch.before[1]);
@@ -747,7 +788,7 @@ void RunRepairTests() {
         std::wstring message;
         std::string repCode;
         CHECK_MSG(blueward::RepairBatch(fixture.plan, summary, fixture.state, fixture.backups, http, {}, cancel, rep,
-                                        message, &repCode),
+                                        message, &repCode, NotRunning().gameRunning),
                   blueward::Narrow(message));
         CHECK(repCode.empty());
         CHECK(rep.localRestored == 2);
@@ -813,5 +854,220 @@ void RunRepairTests() {
         CHECK(blueward::CheckAfter(fixture.plan));
         // Second invocation sees AlreadyInstalled -> exit 0 cleanly.
         CHECK(blueward::RunInstallQuiet(opts, http).exitCode == 0);
+    }
+    {
+        // [0.2.1] A manifest repair URL whose response is gzip without a Content-Encoding header is
+        // detected by magic, decoded with miniz, bounded to before_size, checked by size then hash,
+        // and written through the normal repair path.
+        const std::string manifestPath = "/manifest/0release_default_package_35620693.bytes";
+        Fixture fixture;
+        const std::vector<std::string> onlyOne = {testgame::SourceName(1)};
+        CHECK_MSG(fixture.Build(L"repair-gzip-success", L"3219598", true, "http://127.0.0.1:9/repair", onlyOne),
+                  fixture.error);
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == manifestPath) {
+                reply.contentType = "application/octet-stream";
+                reply.body = GzipStoredBytes(fixture.patch.before[1]);
+                return reply;
+            }
+            reply.status = 404;
+            return reply;
+        });
+        CHECK(fixture.plan.repair.size() == 1);
+        if (!fixture.plan.repair.empty()) fixture.plan.repair[0].url = server.Url(manifestPath);
+        const std::string foreign = fixture.Foreign(1);
+        CHECK(fixture.Damage(1, foreign));
+        blueward::WinHttpClient http;
+        std::atomic<bool> cancel{false};
+        std::wstring message;
+        std::string code;
+        std::vector<std::string> phases;
+        CHECK_MSG(blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http,
+                                       [&](const char* phase, std::uint64_t, std::uint64_t) {
+                                           phases.push_back(phase);
+                                           return true;
+                                       },
+                                       cancel, message, &code, NotRunning().gameRunning),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        CHECK(server.Count() == 1);
+        if (server.Count() == 1) CHECK(server.Requests()[0].Path() == manifestPath);
+        CHECK(testutil::Read(fixture.TargetPath(1)) == fixture.patch.before[1]);
+        CHECK(testutil::Read(fixture.Slot(1)) == fixture.patch.before[1]);
+        CHECK(IndexHas(fixture.state, fixture.Target(1)));
+        CHECK(!testutil::Exists(fixture.Temp(1)));
+        CHECK(!HasSuffix(fixture.root, L".part"));
+        CHECK(!HasSuffix(fixture.root, L".decoded"));
+        bool verifying = false;
+        for (const std::string& phase : phases)
+            if (phase == "verifying") verifying = true;
+        CHECK(verifying);
+    }
+    {
+        // [0.2.1] Only manifest repair URLs get gzip decoding. A gzip-looking body on another
+        // repair URL stays raw and fails the manifest size check instead of being decoded.
+        Fixture fixture;
+        const std::vector<std::string> onlyOne = {testgame::SourceName(1)};
+        CHECK_MSG(fixture.Build(L"repair-gzip-non-manifest", L"3219598", true, "http://127.0.0.1:9/repair", onlyOne),
+                  fixture.error);
+        const std::string path = "/legacy/1.r";
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == path) {
+                reply.contentType = "application/octet-stream";
+                reply.body = GzipStoredBytes(fixture.patch.before[1]);
+                return reply;
+            }
+            reply.status = 404;
+            return reply;
+        });
+        if (!fixture.plan.repair.empty()) fixture.plan.repair[0].url = server.Url(path);
+        const std::string foreign = fixture.Foreign(1);
+        CHECK(fixture.Damage(1, foreign));
+        blueward::WinHttpClient http;
+        std::atomic<bool> cancel{false};
+        std::wstring message;
+        std::string code;
+        CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
+                                    message, &code, NotRunning().gameRunning));
+        CHECK(code == "E_REPAIR_SIZE");
+        CHECK(server.Count() == 1);
+        CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
+        CHECK(!testutil::Exists(fixture.Slot(1)));
+        CHECK(!testutil::Exists(fixture.Temp(1)));
+        CHECK(!HasAnyFile(fixture.state));
+        CHECK(!HasSuffix(fixture.root, L".part"));
+        CHECK(!HasSuffix(fixture.root, L".decoded"));
+    }
+    {
+        // [0.2.1] Gzip truncation, CRC/deflate corruption, an oversized output (bomb bound), a
+        // short output and a wrong payload are all refused without touching the target or state.
+        const char* expectedCodes[] = {"E_REPAIR_DOWNLOAD", "E_REPAIR_DOWNLOAD", "E_REPAIR_DOWNLOAD",
+                                       "E_REPAIR_SIZE",     "E_REPAIR_SIZE",     "E_REPAIR_HASH"};
+        const std::string manifestPath = "/manifest/0release_default_package_35620693.bytes";
+        for (int mode = 0; mode < 6; ++mode) {
+            Fixture fixture;
+            const std::vector<std::string> onlyOne = {testgame::SourceName(1)};
+            const std::wstring name = L"repair-gzip-refuse-" + std::to_wstring(mode);
+            CHECK_MSG(fixture.Build(name, L"3219598", true, "http://127.0.0.1:9/repair", onlyOne), fixture.error);
+            const std::string data = fixture.patch.before[1];
+            std::string response;
+            if (mode == 0) {
+                response = GzipStoredBytes(data);
+                response.resize(response.size() - 4);
+            } else if (mode == 1) {
+                response = GzipStoredBytes(data, true);
+            } else if (mode == 2) {
+                response = GzipStoredBytes(data);
+                response[10] = 0x07;  // reserved DEFLATE block type
+            } else if (mode == 3) {
+                response = GzipStoredBytes(data + "overflow");
+            } else if (mode == 4) {
+                response = GzipStoredBytes(data.substr(0, data.size() - 1));
+            } else {
+                response = GzipStoredBytes(fixture.Foreign(1));
+            }
+            loopback::Server server([&](const loopback::Request& request) {
+                loopback::Reply reply;
+                if (request.Path() == manifestPath) {
+                    reply.contentType = "application/octet-stream";
+                    reply.body = response;
+                    return reply;
+                }
+                reply.status = 404;
+                return reply;
+            });
+            CHECK(fixture.plan.repair.size() == 1);
+            if (!fixture.plan.repair.empty()) fixture.plan.repair[0].url = server.Url(manifestPath);
+            const std::string foreign = fixture.Foreign(1);
+            CHECK(fixture.Damage(1, foreign));
+            blueward::WinHttpClient http;
+            std::atomic<bool> cancel{false};
+            std::wstring message;
+            std::string code;
+            CHECK(!blueward::RepairFile(fixture.plan, fixture.plan.files[1], fixture.state, fixture.backups, http, {}, cancel,
+                                        message, &code, NotRunning().gameRunning));
+            CHECK_MSG(code == expectedCodes[mode], code);
+            CHECK(server.Count() == 1);
+            CHECK(testutil::Read(fixture.TargetPath(1)) == foreign);
+            CHECK(!testutil::Exists(fixture.Slot(1)));
+            CHECK(!testutil::Exists(fixture.Temp(1)));
+            CHECK(!IndexHas(fixture.state, fixture.Target(1)));
+            CHECK(!HasAnyFile(fixture.state));
+            CHECK(!HasSuffix(fixture.root, L".part"));
+            CHECK(!HasSuffix(fixture.root, L".decoded"));
+        }
+    }
+    {
+        // [0.2.1] A corrupt gzip CDN/manifest attempt still falls back to the explicit legacy
+        // repair URL, and a running game refuses before any HTTP request or write.
+        const std::string manifestPath = "/manifest/0release_default_package_35620693.bytes";
+        const std::string legacyPath = "/legacy/1.r";
+        Fixture fallback;
+        const std::vector<std::string> onlyOne = {testgame::SourceName(1)};
+        CHECK_MSG(fallback.Build(L"repair-gzip-fallback", L"3219598", true, "http://127.0.0.1:9/repair", onlyOne),
+                  fallback.error);
+        blueward::RepairEntry legacy;
+        if (!fallback.plan.repair.empty()) legacy = fallback.plan.repair[0];
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == manifestPath) {
+                reply.contentType = "application/octet-stream";
+                reply.body = GzipStoredBytes(fallback.patch.before[1], true);
+                return reply;
+            }
+            if (request.Path() == legacyPath) {
+                reply.contentType = "application/octet-stream";
+                reply.body = fallback.patch.before[1];
+                return reply;
+            }
+            reply.status = 404;
+            return reply;
+        });
+        if (!fallback.plan.repair.empty()) fallback.plan.repair[0].url = server.Url(manifestPath);
+        legacy.url = server.Url(legacyPath);
+        fallback.plan.repair.push_back(legacy);
+        const std::string foreign = fallback.Foreign(1);
+        CHECK(fallback.Damage(1, foreign));
+        blueward::WinHttpClient http;
+        std::atomic<bool> cancel{false};
+        std::wstring message;
+        std::string code;
+        CHECK_MSG(blueward::RepairFile(fallback.plan, fallback.plan.files[1], fallback.state, fallback.backups, http, {},
+                                       cancel, message, &code, NotRunning().gameRunning),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        CHECK(server.Count() == 2);
+        if (server.Count() == 2) {
+            const std::vector<loopback::Request> requests = server.Requests();
+            CHECK(requests[0].Path() == manifestPath);
+            CHECK(requests[1].Path() == legacyPath);
+        }
+        CHECK(testutil::Read(fallback.TargetPath(1)) == fallback.patch.before[1]);
+        CHECK(testutil::Read(fallback.Slot(1)) == fallback.patch.before[1]);
+        CHECK(IndexHas(fallback.state, fallback.Target(1)));
+        CHECK(!HasSuffix(fallback.root, L".part"));
+        CHECK(!HasSuffix(fallback.root, L".decoded"));
+
+        Fixture running;
+        CHECK_MSG(running.Build(L"repair-gzip-running", L"3219598", true, "http://127.0.0.1:9/repair", onlyOne),
+                  running.error);
+        loopback::Server blocked([](const loopback::Request&) {
+            loopback::Reply reply;
+            reply.status = 404;
+            return reply;
+        });
+        if (!running.plan.repair.empty()) running.plan.repair[0].url = blocked.Url(manifestPath);
+        const std::string runningForeign = running.Foreign(1);
+        CHECK(running.Damage(1, runningForeign));
+        CHECK(!blueward::RepairFile(running.plan, running.plan.files[1], running.state, running.backups, http, {}, cancel,
+                                    message, &code, [] { return true; }));
+        CHECK(code == "E_GAME_RUNNING");
+        CHECK(blocked.Count() == 0);
+        CHECK(testutil::Read(running.TargetPath(1)) == runningForeign);
+        CHECK(!testutil::Exists(running.Slot(1)));
+        CHECK(!testutil::Exists(running.Temp(1)));
+        CHECK(!HasAnyFile(running.state));
     }
 }

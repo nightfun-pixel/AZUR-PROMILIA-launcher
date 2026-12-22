@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Blueward VERSION 0.2.0 LANGUAGES C CXX)
+project(Blueward VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -153,6 +153,7 @@ add_executable(blueward_tests
   tests/test_config.cpp
   tests/test_installer.cpp
   tests/test_repair.cpp
+  tests/test_cdn_repair.cpp
   tests/test_self_update.cpp
   tests/test_single_instance.cpp
   tests/test_pages.cpp
@@ -184,4 +185,5 @@ add_executable(blueward_legacy_tests
 target_include_directories(blueward_legacy_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}" tests)
 target_link_libraries(blueward_legacy_tests PRIVATE ws2_32 bcrypt winhttp)
+target_compile_definitions(blueward_legacy_tests PRIVATE BLUEWARD_LEGACY_FEED)
 add_test(NAME legacy COMMAND blueward_legacy_tests)

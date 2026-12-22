@@ -181,6 +181,16 @@ void RunFeedTests() {
         CHECK(server.Count() == 2);
         const std::vector<loopback::Request> requests = server.Requests();
         if (requests.size() == 2) CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+        deltaFixture.manifest.launcher.version = "0.2.1";
+        auto cdnBody = testgame::SerializeManifest(deltaFixture.manifest);
+        loopback::Server cdnFeed([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            reply.body = request.Path() == "/latest/download/manifest.json" ? latestBody : cdnBody;
+            return reply;
+        });
+        CHECK(blueward::FetchFeed(http, "3273853", check, error, cdnFeed.Url("/latest/download/manifest.json")) ==
+              blueward::FeedStatus::Available);
+        CHECK(check.patchManifest.patch.repair.empty());
     }
     {
         // A malformed delta document is an error, not a silent downgrade to the schema-1 file.

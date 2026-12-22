@@ -536,12 +536,12 @@ void App::StartInstall() {
                         ok = true;
                         message = msg::FromUtf8(msg::kAlreadyInstalled);
                     } else if (summary.result == GateResult::NeedsRestore &&
-                               (summary.nonRepairableCount > 0 || summary.missingCount > 0 ||
+                               (summary.nonRepairableCount > 0 || summary.unfixableMissingCount > 0 ||
                                 (summary.localBackupCount == 0 && summary.remoteRepairableCount == 0))) {
                         result->repairTotal = summary.localBackupCount + summary.remoteRepairableCount + summary.nonRepairableCount;
                         result->repairLocal = summary.localBackupCount;
                         result->repairRemote = summary.remoteRepairableCount;
-                        result->repairUnfixable = summary.nonRepairableCount + summary.missingCount;
+                        result->repairUnfixable = summary.nonRepairableCount + summary.unfixableMissingCount;
                         result->repairRemoteBytes = summary.remoteRepairBytes;
                         result->code = summary.code.empty() ? "E_VERSION_BEFORE" : summary.code;
                         message = summary.detail;
@@ -574,7 +574,7 @@ void App::StartInstall() {
                                 result->repairTotal = summary.localBackupCount + summary.remoteRepairableCount + summary.nonRepairableCount;
                                 result->repairLocal = summary.localBackupCount;
                                 result->repairRemote = summary.remoteRepairableCount;
-                                result->repairUnfixable = summary.nonRepairableCount + summary.missingCount;
+                                result->repairUnfixable = summary.nonRepairableCount + summary.unfixableMissingCount;
                                 result->repairRemoteBytes = summary.remoteRepairBytes;
                                 message = batchNote;
                             } else {
@@ -775,7 +775,7 @@ void App::StartRepairJob(bool installAfter) {
                         result->repairTotal = summary.localBackupCount + summary.remoteRepairableCount + summary.nonRepairableCount;
                         result->repairLocal = summary.localBackupCount;
                         result->repairRemote = summary.remoteRepairableCount;
-                        result->repairUnfixable = summary.nonRepairableCount + summary.missingCount;
+                        result->repairUnfixable = summary.nonRepairableCount + summary.unfixableMissingCount;
                         result->repairRemoteBytes = summary.remoteRepairBytes;
                     }
                 }

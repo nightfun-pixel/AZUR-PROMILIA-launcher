@@ -125,6 +125,9 @@ inline std::wstring NoPatchRow(const std::wstring& revision, bool resourcesPendi
 }
 
 inline std::wstring GateDetailMissing(const std::wstring& basename) { return L"Не найден файл: " + basename + L"."; }
+inline std::wstring GateDetailMissingRepairable(const std::wstring& basename) {
+    return L"Не найден файл: " + basename + L". Нажмите „Скачать оригинал“.";
+}
 // A target holds another translation's output (the installed version or the one it replaced), or
 // bytes that match no identity at all. The launcher never overwrites either: the vanilla file has
 // to come back first so the transaction starts from a known base.

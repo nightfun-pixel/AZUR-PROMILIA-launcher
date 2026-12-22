@@ -111,14 +111,31 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
 // with at least two segments and no escape, reserved name, trailing dot or space.
 bool IsAllowedPatchTarget(std::string_view target, std::string& why);
 
-// https + github.com + exact canonical path for the manifest, launcher, patch or repair archive.
-// A loopback address is accepted for the tests only.
+// https + github.com + exact canonical path for the manifest, launcher, patch or repair archive,
+// or an exact approved official JP CDN repair URL. A loopback address is accepted for the tests only.
 bool IsAllowedDownloadUrl(std::string_view url, std::string& why);
-// A repair asset: IsAllowedDownloadUrl plus a .r/.bytes/.assets/.hash file name.
+// The official JP CDNs for repair assets: HTTPS only, no userinfo, IP literal, trailing dot, query,
+// fragment or alternate port.
+// - pjs-static.azurpromilia.jp under /project-3/jp/windows/ with one validated [a-z0-9]+.r bundle
+//   basename or 0release_default_package_<revision>.bytes/.hash manifest basename.
+// - launcher-pkg-azupro-jp.yo-star.com under /AZUPRO_JP-1.0.2-game/ with the exact
+//   AzurPromiliaJP_Data/resources.assets path or a validated
+//   AzurPromiliaJP_Data/StreamingAssets/.res/<package>/<name>.r target path.
+// Used only by the local repair path.
+inline constexpr const char* kCdnRepairBaseUrl = "https://pjs-static.azurpromilia.jp/project-3/jp/windows/";
+bool IsAllowedCdnRepairUrl(std::string_view url, std::string& why);
+// A delta BundleFiles target under AzurPromiliaJP_Data/.res/<package>/BundleFiles/<name>.r whose
+// <name> passes the CDN basename grammar. Returns false for built-in StreamingAssets targets.
+bool IsDeltaBundleTarget(std::string_view target, std::string& why);
+// Canonical CDN URL for a delta BundleFiles target, a built-in StreamingAssets/.res bundle target,
+// AzurPromiliaJP_Data/resources.assets, or a default_package ManifestFiles manifest target, or empty
+// when the target is not eligible.
+std::string CdnRepairUrlForTarget(std::string_view target);
+// A repair asset: IsAllowedDownloadUrl or IsAllowedCdnRepairUrl plus a .r/.bytes/.assets/.hash name.
 bool IsAllowedRepairUrl(std::string_view url, std::string& why);
 // Redirects go only to github.com, objects.githubusercontent.com or
-// release-assets.githubusercontent.com (or loopback in tests), HTTPS, port 443, no userinfo, no
-// fragment. A signed query is allowed on a redirect target.
+// release-assets.githubusercontent.com, or an exact approved CDN repair URL (or loopback in tests),
+// HTTPS, port 443, no userinfo, no fragment. A signed query is allowed on a GitHub redirect target.
 bool IsAllowedRedirectUrl(std::string_view url, std::string& why);
 bool IsLoopbackUrl(const std::string& url, std::string& why);
 std::string UrlHost(std::string_view url);
