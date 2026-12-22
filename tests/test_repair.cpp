@@ -1,15 +1,14 @@
-// Repair mode for an unknown payload, fixed by docs/CONTRACT-0.1.14.md:
-// PatchInfo::repair, InstallPlan::repair, FindRepair, CheckBefore's repairable-Unknown code, and
-// RepairFile. Every block is labelled:
-//   [CONTRACT] - the rule is in docs/CONTRACT-0.1.14.md.
-//   [DETAIL]   - regression or fixture sanity, not a new 0.1.14 contract rule.
+// Repair mode for an unknown payload: PatchInfo::repair, InstallPlan::repair, FindRepair,
+// CheckBefore's repairable-Unknown code, and RepairFile. Every block is labelled:
+//   [RULE]   - the repair rule under test.
+//   [DETAIL] - regression or fixture sanity.
 //
 // Real files live under %TEMP%. HTTP uses loopback::Server: real sockets, real Content-Length and
 // Range handling. Atomic replacement is exercised through the real '.blueward-new' + ReplaceFileW
 // path; the write-failure case holds a real file handle open with FILE_SHARE_READ and no delete
 // sharing, so the replacement itself is refused by Windows.
 //
-// Multi-unknown is sequential by contract: CheckBefore stops at the first Unknown, RepairFile
+// Multi-unknown is sequential by rule: CheckBefore stops at the first Unknown, RepairFile
 // repairs one file, and the next CheckBefore sees the next blocker. There is no batch API; the
 // multi-unknown block below asserts that one-by-one behaviour and that no install writes happen
 // before a valid plan.
@@ -47,7 +46,7 @@ std::string RepairEntryJson(const blueward::PatchFile& file, const std::string& 
 }
 
 // testgame::SerializeManifest writes a pretty JSON object. The repair array is inserted under
-// `patch`, immediately before `"files"`, exactly where the contract puts it.
+// `patch`, immediately before `"files"`, exactly where the manifest expects it.
 std::string WithPatchRepair(const std::string& document, const std::string& array) {
     const std::string anchor = "    \"files\": [";
     const std::size_t at = document.find(anchor);
@@ -236,7 +235,7 @@ std::string GzipStoredBytes(const std::string& data, bool corruptCrc = false, bo
 
 void RunRepairTests() {
     {
-        // [CONTRACT] PatchInfo::repair reaches InstallPlan::repair; FindRepair is exact by
+        // [RULE] PatchInfo::repair reaches InstallPlan::repair; FindRepair is exact by
         // source and returns nullptr for a source that is not in the plan.
         loopback::Server server([](const loopback::Request&) {
             loopback::Reply reply;
@@ -270,7 +269,7 @@ void RunRepairTests() {
         CHECK(blueward::FindRepair(plain.plan, plain.plan.files[0].source) == nullptr);
     }
     {
-        // [CONTRACT] Unknown + FindRepair -> NeedsRestore, the repairable code, and the exact
+        // [RULE] Unknown + FindRepair -> NeedsRestore, the repairable code, and the exact
         // "Нажмите „Скачать оригинал“." sentence. Nothing is written by the gate.
         Fixture fixture;
         CHECK_MSG(fixture.Build(L"repair-gate-repairable", L"3219598", true, "http://127.0.0.1:9/repair"), fixture.error);
@@ -293,7 +292,7 @@ void RunRepairTests() {
         CHECK(!testutil::Exists(blueward::InstallStatePath(fixture.state)));
     }
     {
-        // [DETAIL] Regression for the install classification requested with this TDD step: an
+        // [DETAIL] Regression for install classification: an
         // all-after tree is already installed even when install.json and every .apbak are gone.
         // The mixed, previous-from-install.json and unknown cases are covered by
         // tests/test_installer.cpp (install-after-mixed, install-after-previous, gate-mismatch).
@@ -332,7 +331,7 @@ void RunRepairTests() {
             CHECK(testutil::Read(fixture.TargetPath(i)) == fixture.patch.after[i]);
     }
     {
-        // [CONTRACT] Unknown without a repair entry keeps the old sentence and E_VERSION_BEFORE.
+        // [RULE] Unknown without a repair entry keeps the old sentence and E_VERSION_BEFORE.
         Fixture fixture;
         CHECK_MSG(fixture.Build(L"repair-gate-plain", L"3219598", false, "http://127.0.0.1:9/repair"), fixture.error);
         const std::string foreign = fixture.Foreign(1);
@@ -352,7 +351,7 @@ void RunRepairTests() {
         CHECK(!testutil::Exists(fixture.Temp(1)));
     }
     {
-        // [CONTRACT] RepairFile without a matching entry returns E_REPAIR_NONE and does not touch
+        // [RULE] RepairFile without a matching entry returns E_REPAIR_NONE and does not touch
         // the target, the state folder or the network.
         Fixture fixture;
         CHECK_MSG(fixture.Build(L"repair-none", L"3219598", false, "http://127.0.0.1:9/repair"), fixture.error);
@@ -379,7 +378,7 @@ void RunRepairTests() {
         CHECK(!HasAnyFile(fixture.state));
     }
     {
-        // [CONTRACT] A matching entry downloads the pristine file, verifies before_sha256,
+        // [RULE] A matching entry downloads the pristine file, verifies before_sha256,
         // stores the downloaded pristine file at originals\<revision>\<basename>.apbak (never the
         // unknown target bytes), indexes it, and atomically replaces the target. The progress
         // phases are "repairing"/"verifying".
@@ -426,7 +425,7 @@ void RunRepairTests() {
         CHECK(verifying);
     }
     {
-        // [CONTRACT] The .apbak created by a successful repair is the downloaded verified
+        // [RULE] The .apbak created by a successful repair is the downloaded verified
         // pristine original (file.beforeSha256), never the unknown bytes. The following install
         // therefore sees a matching backup and must not report E_BACKUP_CONFLICT.
         Fixture fixture;
@@ -460,7 +459,7 @@ void RunRepairTests() {
         CHECK(blueward::HasInstallState(fixture.state));
     }
     {
-        // [CONTRACT] A successful repair leaves the target AND the .apbak at the pristine
+        // [RULE] A successful repair leaves the target AND the .apbak at the pristine
         // before identity, so the normal install may proceed without E_BACKUP_CONFLICT. This is
         // the same state CheckBefore accepts as Before; the install then writes the patched
         // payloads.
@@ -493,7 +492,7 @@ void RunRepairTests() {
         CHECK(blueward::HasInstallState(fixture.state));
     }
     {
-        // [CONTRACT] A same-size download with the wrong SHA-256 is E_REPAIR_HASH. The temp is
+        // [RULE] A same-size download with the wrong SHA-256 is E_REPAIR_HASH. The temp is
         // deleted, the target stays exactly as it was, and no .apbak or index entry is created.
         Fixture fixture;
         loopback::Server server(
@@ -521,7 +520,7 @@ void RunRepairTests() {
         CHECK(!HasSuffix(fixture.root, L".blueward-new"));
     }
     {
-        // [CONTRACT] A short body is exactly E_REPAIR_SIZE; a wrong hash is exactly
+        // [RULE] A short body is exactly E_REPAIR_SIZE; a wrong hash is exactly
         // E_REPAIR_HASH (the block above). The two codes are distinct in 0.1.14. The target and
         // the state folder stay untouched.
         Fixture fixture;
@@ -545,7 +544,7 @@ void RunRepairTests() {
         CHECK(!HasSuffix(fixture.root, L".part"));
     }
     {
-        // [CONTRACT] A 404 is E_REPAIR_DOWNLOAD; nothing is written.
+        // [RULE] A 404 is E_REPAIR_DOWNLOAD; nothing is written.
         Fixture fixture;
         loopback::Server server([&](const loopback::Request& request) { return ServeRepair(request, fixture, ServeMode::Missing); });
         const std::vector<std::string> all = {testgame::SourceName(0), testgame::SourceName(1), testgame::SourceName(2),
@@ -566,7 +565,7 @@ void RunRepairTests() {
         CHECK(!HasAnyFile(fixture.state));
     }
     {
-        // [CONTRACT] RepairFile revalidates the URL even when a hand-built plan is passed: a
+        // [RULE] RepairFile revalidates the URL even when a hand-built plan is passed: a
         // foreign host, plain HTTP to GitHub, userinfo, a fragment or a non-.r/.bytes/.assets
         // asset is E_REPAIR_URL and never reaches the server.
         Fixture fixture;
@@ -608,7 +607,7 @@ void RunRepairTests() {
         }
     }
     {
-        // [CONTRACT] Cancellation is honoured during the "repairing" phase. The target is not
+        // [RULE] Cancellation is honoured during the "repairing" phase. The target is not
         // written and no .apbak, index entry or replacement temp is left behind.
         Fixture fixture;
         loopback::Server server([&](const loopback::Request& request) { return ServeRepair(request, fixture, ServeMode::Pristine); });
@@ -640,7 +639,7 @@ void RunRepairTests() {
         CHECK(!HasSuffix(fixture.root, L".part"));
     }
     {
-        // [CONTRACT] A real ReplaceFileW failure: the target is held open with FILE_SHARE_READ
+        // [RULE] A real ReplaceFileW failure: the target is held open with FILE_SHARE_READ
         // and no delete sharing, so the rename/replace step is refused. The old bytes stay, no
         // .blueward-new temp survives, and the code is E_REPAIR_WRITE.
         Fixture fixture;
@@ -667,7 +666,7 @@ void RunRepairTests() {
         CHECK(!HasSuffix(fixture.root, L".blueward-new"));
     }
     {
-        // [CONTRACT] Multi-unknown is handled one by one: one unknown has a repair entry, another
+        // [RULE] Multi-unknown is handled one by one: one unknown has a repair entry, another
         // does not. The gate stops at the first Unknown, RepairFile repairs exactly the file it
         // is given, and the next gate sees the second blocker. No install write happens before a
         // valid plan; the non-repairable file cannot be repaired on its own.

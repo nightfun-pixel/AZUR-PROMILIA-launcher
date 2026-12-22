@@ -695,7 +695,7 @@ GzipDecodeResult DecodeGzipManifestFile(const std::wstring& source, const std::w
 
 // Downloads one repair asset to `part`, reporting the same kind of progress phases as an install.
 // The caller deletes `part` on every failure; a size mismatch and a hash mismatch are distinct
-// codes because the publisher's repair pack is checked by identity, not by HTTP success.
+// codes because a repair pack is checked by identity, not by HTTP success.
 bool DownloadRepair(const RepairEntry& entry, const std::wstring& part, const std::wstring& name, HttpClient& http,
                     const ProgressFn& progress, std::atomic<bool>& cancel, std::wstring& message, std::string& code) {
     std::string why;

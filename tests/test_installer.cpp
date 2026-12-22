@@ -418,8 +418,8 @@ void RunInstallerTests() {
         CHECK(IndexEntries(fixture.state) == 0);
     }
     {
-        // [CONTRACT] A missing target on an equal revision is a missing/damaged file report, not
-        // a game-update instruction. This is the explicit 0.1.14 case behind T-066.
+        // [RULE] A missing target on an equal revision is a missing/damaged file report, not
+        // a game-update instruction.
         Fixture fixture;
         CHECK(fixture.Build(L"install-gate-missing-equal-revision", L"3219598"));
         CHECK(fixture.plan.resourceRevision == "3219598");
@@ -1034,7 +1034,7 @@ void RunInstallerTests() {
             CHECK_MSG(MakeVersion(fixture, versions[index], fills[index], version, makeError), makeError);
             std::wstring message;
             CHECK_MSG(InstallVersion(fixture, version, message), blueward::Narrow(message));
-            // The version installed by this step is the translation that is now on disk.
+            // The version installed by this operation is the translation that is now on disk.
             for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == version.after[i]);
         }
         const std::wstring prev = fixture.state + L"\\originals\\prev";

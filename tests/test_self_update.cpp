@@ -102,7 +102,7 @@ void RunSelfUpdateTests() {
         CHECK(blueward::DeleteOldOnStart(current));  // idempotent
     }
     {
-        // [CONTRACT] A running exe that was deleted before the handoff is not an error. The
+        // [RULE] A running exe that was deleted before the handoff is not an error. The
         // downloaded BLUEWARD-0.1.14.exe is copied beside the missing path, spawned with the
         // original arguments, and the mutex is released first. The current path stays absent.
         const std::wstring dir = testutil::Path(L"self-update-current-deleted");
@@ -141,7 +141,7 @@ void RunSelfUpdateTests() {
         CHECK(!reacquired);
     }
     {
-        // [CONTRACT] The same fallback works when the running file was moved, not deleted.
+        // [RULE] The same fallback works when the running file was moved, not deleted.
         const std::wstring dir = testutil::Path(L"self-update-current-moved");
         const std::wstring update = dir + L"\\update";
         blueward::MakeDirs(update);
@@ -166,7 +166,7 @@ void RunSelfUpdateTests() {
         CHECK(testutil::Read(moved) == "OLD BUILD");
     }
     {
-        // [CONTRACT] A failed spawn on the missing-current path still calls spawn, reacquires the
+        // [RULE] A failed spawn on the missing-current path still calls spawn, reacquires the
         // mutex, leaves the current path absent, and creates no .old/.new transaction files.
         const std::wstring dir = testutil::Path(L"self-update-current-gone-spawn-fail");
         const std::wstring update = dir + L"\\update";
@@ -198,7 +198,7 @@ void RunSelfUpdateTests() {
         CHECK(!testutil::Exists(current + L".new"));
     }
     {
-        // [CONTRACT] The normal replacement path is unchanged: current -> .old, new -> current,
+        // [RULE] The normal replacement path is unchanged: current -> .old, new -> current,
         // and no BLUEWARD-<version>.exe is left beside the current path.
         const std::wstring dir = testutil::Path(L"self-update-normal-separate-download");
         const std::wstring update = dir + L"\\update";
@@ -312,11 +312,11 @@ void RunSelfUpdateTests() {
         CHECK(verifying);
         CHECK(!testutil::Exists(newExe + L".part"));
     }
-    // CONTRACT-GAP: elevation refusal (E_SELFUPDATE_ELEVATION / E_SELFUPDATE_ADMIN_REQUIRED) is
+    // NOTE: elevation refusal (E_SELFUPDATE_ELEVATION / E_SELFUPDATE_ADMIN_REQUIRED) is
     // owned by App::StartSelfUpdate in src/app/app.cpp. ApplyUpdateFiles has no elevation
     // parameter and blueward_tests cannot create an elevated process or an executable with an
-    // RT_MANIFEST resource, so the contract's "elevation mismatch still refused" rule has no
-    // public core entry point to assert. The mechanical ReadExecutionLevel test above stays.
+    // RT_MANIFEST resource, so elevation mismatch has no public core entry point to assert.
+    // The mechanical ReadExecutionLevel test above stays.
     {
         // T-119/T-120 mechanical part: a build without RT_MANIFEST is asInvoker.
         std::wstring level;

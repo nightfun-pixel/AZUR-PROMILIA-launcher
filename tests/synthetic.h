@@ -1,6 +1,6 @@
 #pragma once
 // A fake AZUPRO_JP tree and a synthetic patch archive. Nothing here touches the installed game.
-// The five target paths mirror game-inspect/3273853/targets-3273853.json; the bytes are invented.
+// The five target paths mirror the published 3273853 target list; the bytes are invented.
 
 #include <windows.h>
 
@@ -24,7 +24,7 @@ inline const std::vector<std::string>& Sources() {
     return names;
 }
 
-// The five 3273853 targets from game-inspect/3273853/targets-3273853.json. Three bundle names moved
+// The five 3273853 targets from the published target list. Three bundle names moved
 // from 3219598; startup.r and onest-font.r still resolve to the builtin files.
 inline const std::vector<std::string>& Targets() {
     static const std::vector<std::string> targets = {

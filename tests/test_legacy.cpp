@@ -1,5 +1,5 @@
 // The old-launcher compatibility test.  This executable links the real BLUEWARD 0.1.9 parser and
-// feed (tests/old/, copied from tag launcher-v0.1.9) and the documents the publisher writes
+// feed (tests/old/, copied from tag launcher-v0.1.9) and the documents a release publishes
 // (tests/manifest_documents.h).  It answers one question: when r16 carries 29 payloads, does a
 // launcher that people already have still see the update to 0.1.11?
 //
@@ -217,7 +217,7 @@ void RunFeedTests() {
         CHECK(!AnyExe(requests));
     }
     {
-        // The failure the publisher now refuses to create: a 29-file schema 1 latest document.
+        // The failure a new release must not create: a 29-file schema 1 latest document.
         // The launcher rejects the whole file, so the launcher block is lost with it.
         const std::string broken = manifestdoc::Build(
             {.revision = "3299100", .launcherVersion = "0.1.11", .files = 29, .schema = 1});

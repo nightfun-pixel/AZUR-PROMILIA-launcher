@@ -14,7 +14,7 @@
 
 ## Compatibility
 
-Self-update is fixed only for builds that contain this change. 0.2.0 and 0.2.1 still hit `E_SELFUPDATE_START`: download 0.2.2 once by hand. The failed attempt leaves a complete, hash-checked copy at `<drive>:\BLUEWARD-<version>.exe`; running it is equivalent. Patch installation and repair are unchanged from 0.2.1.
+Self-update is fixed only for builds that contain this change. 0.2.0 and 0.2.1 still hit `E_SELFUPDATE_START`: download 0.2.2 once by hand. The failed attempt leaves a complete, hash-checked copy at `<drive>:\BLUEWARD-<version>.exe`; running it is equivalent. Patch installation and repair are unchanged from 0.2.1. The current translation patch `35620693` has been checked in the game.
 
 ## Artifact
 

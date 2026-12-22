@@ -199,8 +199,8 @@ void RunManifestTests() {
     }
     {
         // The 29-payload r16 set.  Schema 1 refuses it at every launcher — 0.1.9 and 0.1.10
-        // stop before the launcher block, which is why the publisher never writes it there.
-        // Schema 2 is the document 0.1.11 reads first, and its window stops at 64.
+        // stop before the launcher block, which is why a wide set is never published there.
+        // Schema 2 is the document 0.1.11 reads first, and its window stops at 600.
         const std::string wide1 = manifestdoc::Build(
             {.revision = "3299100", .launcherVersion = "0.1.11", .files = 29, .schema = 1});
         blueward::Manifest manifest;

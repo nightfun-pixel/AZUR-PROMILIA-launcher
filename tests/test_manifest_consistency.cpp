@@ -1,18 +1,18 @@
-// Manifest document contract for 0.1.14: the optional `patch.repair` array in schema 1 and 2,
+// Manifest document rules for the optional `patch.repair` array in schema 1 and 2,
 // its validation, the payload window, and the schema-1/schema-2 launcher block pair.
 //
 // Every block is labelled:
-//   [CONTRACT] - docs/CONTRACT-0.1.14.md is the source of truth.
-//   [DETAIL]   - regression or fixture sanity, not a 0.1.14 contract rule.
+//   [RULE]   - the manifest validation rule under test.
+//   [DETAIL] - regression or fixture sanity.
 //
 // This file deliberately touches only ParseManifest and Manifest::launcher, both public today.
 // The parsed RepairEntry values and InstallPlan::repair are covered in test_repair.cpp, so this
-// file still compiles on the current tree and its red checks are observable before the new
+// file still compiles on the current tree and its checks are observable before the new
 // InstallPlan API exists.
 //
-// CONTRACT-GAP: the publisher refusal (studio/ops/publish_launcher_release.py,
-// E_MANIFEST_LAUNCHER_MISMATCH) has no C++ entry point in ap-launcher. The last block below can
-// only prove that the two documents differ; it cannot prove that the publisher refuses them.
+// NOTE: the release-side refusal of a mismatched launcher block has no C++ entry point in
+// ap-launcher. The last block below can only prove that the two documents differ; it cannot
+// prove that the release side refuses them.
 
 #include "check.h"
 #include "manifest_documents.h"
@@ -34,7 +34,7 @@ std::string ReplaceFirst(const std::string& text, const std::string& needle, con
 
 // The patch block is exactly the document manifestdoc::Build writes; the repair array is inserted
 // before `"files"` so the resulting object is still valid JSON. The URL names a repair asset, not
-// the payload file name: the contract allows any .r/.bytes/.assets asset URL.
+// the payload file name: the rules allow any .r/.bytes/.assets asset URL.
 std::string WithRepair(const std::string& document, const std::string& array) {
     const std::string anchor = "    \"files\": [";
     const std::size_t at = document.find(anchor);
@@ -98,7 +98,7 @@ bool SameLauncher(const blueward::Manifest& a, const blueward::Manifest& b) {
 
 void RunManifestConsistencyTests() {
     {
-        // [CONTRACT] PatchInfo::repair is accepted in schema 1 with every entry's four fields.
+        // [RULE] PatchInfo::repair is accepted in schema 1 with every entry's four fields.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -112,7 +112,7 @@ void RunManifestConsistencyTests() {
         CHECK(manifest.patch.files.size() == 5);
     }
     {
-        // [CONTRACT] The same block is accepted in schema 2.
+        // [RULE] The same block is accepted in schema 2.
         manifestdoc::Spec spec;
         spec.schema = 2;
         spec.files = 5;
@@ -126,7 +126,7 @@ void RunManifestConsistencyTests() {
         CHECK(manifest.patch.files.size() == 5);
     }
     {
-        // [CONTRACT] Loopback URLs are the test-only form of a canonical repair asset URL.
+        // [RULE] Loopback URLs are the test-only form of a canonical repair asset URL.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -138,7 +138,7 @@ void RunManifestConsistencyTests() {
         CHECK(code.empty());
     }
     {
-        // [CONTRACT] The three allowed repair asset extensions are accepted: .r, .bytes and
+        // [RULE] The three allowed repair asset extensions are accepted: .r, .bytes and
         // .assets. The URL asset name is independent of the payload source name.
         manifestdoc::Spec spec;
         spec.schema = 1;
@@ -153,7 +153,7 @@ void RunManifestConsistencyTests() {
         CHECK(code.empty());
     }
     {
-        // [CONTRACT] Absent and empty `repair` are both allowed; absence means no repair entries.
+        // [RULE] Absent and empty `repair` are both allowed; absence means no repair entries.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -169,7 +169,7 @@ void RunManifestConsistencyTests() {
         CHECK(code.empty());
     }
     {
-        // [CONTRACT] An empty repair array is valid.
+        // [RULE] An empty repair array is valid.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -180,7 +180,7 @@ void RunManifestConsistencyTests() {
         CHECK(code.empty());
     }
     {
-        // [CONTRACT] A top-level `repair` is not the contract: the block belongs under `patch`.
+        // [RULE] A top-level `repair` is not allowed: the block belongs under `patch`.
         // This is a schema error, not a repair-entry error, because the root object gained a key.
         manifestdoc::Spec spec;
         spec.schema = 1;
@@ -192,7 +192,7 @@ void RunManifestConsistencyTests() {
         CHECK(ParsesWithCode(document, "E_MANIFEST_SCHEMA"));
     }
     {
-        // [CONTRACT] Duplicate sources are rejected.
+        // [RULE] Duplicate sources are rejected.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -203,7 +203,7 @@ void RunManifestConsistencyTests() {
         CHECK(ParsesWithCode(document, "E_MANIFEST_REPAIR"));
     }
     {
-        // [CONTRACT] repair.sha256 must equal the matching file's before_sha256; a different
+        // [RULE] repair.sha256 must equal the matching file's before_sha256; a different
         // well-formed hash is E_MANIFEST_REPAIR, not a schema error.
         manifestdoc::Spec spec;
         spec.schema = 1;
@@ -217,7 +217,7 @@ void RunManifestConsistencyTests() {
         CHECK(ParsesWithCode(WithRepair(manifestdoc::Build(spec), entries), "E_MANIFEST_REPAIR"));
     }
     {
-        // [CONTRACT] repair.size must equal the matching file's before_size; a different
+        // [RULE] repair.size must equal the matching file's before_size; a different
         // well-formed size is E_MANIFEST_REPAIR.
         manifestdoc::Spec spec;
         spec.schema = 2;
@@ -229,7 +229,7 @@ void RunManifestConsistencyTests() {
         CHECK(ParsesWithCode(WithRepair(manifestdoc::Build(spec), entries), "E_MANIFEST_REPAIR"));
     }
     {
-        // [CONTRACT] Every entry has exactly source, url, sha256, size. One missing field is enough.
+        // [RULE] Every entry has exactly source, url, sha256, size. One missing field is enough.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -253,7 +253,7 @@ void RunManifestConsistencyTests() {
                              "E_MANIFEST_REPAIR"));
     }
     {
-        // [CONTRACT] A source that is not one of patch.files[].source is rejected.
+        // [RULE] A source that is not one of patch.files[].source is rejected.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -262,7 +262,7 @@ void RunManifestConsistencyTests() {
         CHECK(ParsesWithCode(WithRepair(manifestdoc::Build(spec), entry), "E_MANIFEST_REPAIR"));
     }
     {
-        // [CONTRACT] A source uses the PatchFile::source grammar and a unique name.
+        // [RULE] A source uses the PatchFile::source grammar and a unique name.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -274,7 +274,7 @@ void RunManifestConsistencyTests() {
         }
     }
     {
-        // [CONTRACT] The URL must pass IsAllowedDownloadUrl: no foreign host, no plain HTTP on a
+        // [RULE] The URL must pass IsAllowedDownloadUrl: no foreign host, no plain HTTP on a
         // non-loopback host, no userinfo, no fragment, no path traversal.
         manifestdoc::Spec spec;
         spec.schema = 1;
@@ -294,7 +294,7 @@ void RunManifestConsistencyTests() {
         }
     }
     {
-        // [CONTRACT] The repair URL must name a .r/.bytes/.assets asset.
+        // [RULE] The repair URL must name a .r/.bytes/.assets asset.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -309,7 +309,7 @@ void RunManifestConsistencyTests() {
         }
     }
     {
-        // [CONTRACT-0.1.15] delta-manifest.hash is a real patch payload, so the repair pack and
+        // [RULE] delta-manifest.hash is a real patch payload, so the repair pack and
         // the synthesized repair entry use the same .hash asset name.
         manifestdoc::Spec spec;
         spec.schema = 1;
@@ -325,7 +325,7 @@ void RunManifestConsistencyTests() {
         if (!parsed.patch.repair.empty()) CHECK(parsed.patch.repair[0].url.ends_with(".hash"));
     }
     {
-        // [CONTRACT] sha256 is lower-case 64 hex; size is 1..kPayloadSizeLimit.
+        // [RULE] sha256 is lower-case 64 hex; size is 1..kPayloadSizeLimit.
         manifestdoc::Spec spec;
         spec.schema = 1;
         spec.files = 5;
@@ -350,7 +350,7 @@ void RunManifestConsistencyTests() {
         }
     }
     {
-        // [CONTRACT] `repair` must be an array of objects: an object, a scalar or a null value is
+        // [RULE] `repair` must be an array of objects: an object, a scalar or a null value is
         // not an array; null/array entries are not objects.
         manifestdoc::Spec spec;
         spec.schema = 1;
@@ -364,7 +364,7 @@ void RunManifestConsistencyTests() {
         }
     }
     {
-        // [CONTRACT] A repair block never widens the schema-1 payload window. Schema 1 still
+        // [RULE] A repair block never widens the schema-1 payload window. Schema 1 still
         // refuses its 17th entry; schema 2 accepts 39 with the same repair block.
         manifestdoc::Spec wide;
         wide.schema = 1;
@@ -385,8 +385,8 @@ void RunManifestConsistencyTests() {
     }
     {
         // [DETAIL] The launcher block is identical in the schema-1 and schema-2 documents of one
-        // release. This proves the documents are comparable; it does not prove the publisher
-        // refuses a mismatch (see CONTRACT-GAP at the top of this file).
+        // release. This proves the documents are comparable; it does not prove the release
+        // side refuses a mismatch (see the NOTE at the top of this file).
         manifestdoc::Spec one;
         one.schema = 1;
         one.files = 5;

@@ -1,6 +1,6 @@
 #pragma once
 // The update feed: one manifest that describes the current patch archive and the current launcher.
-// Schema 1 is produced by the Studio publisher; this file validates it strictly before any byte of
+// Schema 1 is produced for a release; this file validates it strictly before any byte of
 // the game is touched.
 
 #include <cstddef>
@@ -91,8 +91,8 @@ struct Manifest {
 // A release carries 5 to 16 payloads. A source is a root-level ZIP name matching
 // [A-Za-z0-9][A-Za-z0-9._-]{0,63}; it must be unique, and targets are validated separately.
 // Schema 1 keeps the window every shipped launcher has: 0.1.9 and 0.1.10 refuse a 17th entry
-// before they read the launcher block, which is why the publisher never writes a wide document
-// as schema 1. Schema 2 is the delta document those parsers never request and carries up to 600.
+// before they read the launcher block, which is why a wide document is published as schema 2 only.
+// Schema 2 is the delta document those parsers never request and carries up to 600.
 inline constexpr std::size_t kMinPayloads = 5;
 inline constexpr std::size_t kMaxPayloads = 16;
 inline constexpr std::size_t kMaxPayloadsV2 = 600;
@@ -101,7 +101,7 @@ bool IsPayloadSourceName(std::string_view name);
 // Schema 1, 5 to 16 payloads, safe targets under AzurPromiliaJP_Data/, canonical URLs,
 // strict sizes, lower-case hashes, no duplicate keys, depth at most 32, valid UTF-8.
 // Schema 2 is the delta document (`mode: "delta"`, `patch.fallback`, optional per-file `delta`)
-// and widens the payload window to 5..64; every schema-1 key and rule stays exactly as before,
+// and widens the payload window to 5..600; every schema-1 key and rule stays exactly as before,
 // so a schema-1 document never gains a key.  Schema 2 alone also accepts the wide release tag
 // `patch-<revision>-r<N>`; the old launchers never request it.
 // On failure `code` (when given) receives the stable E_MANIFEST_* / E_NET_* / E_DELTA_* code.

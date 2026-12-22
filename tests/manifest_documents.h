@@ -1,10 +1,10 @@
 #pragma once
-// Manifest documents for the compatibility tests.  The same bytes are parsed by the current
+// Manifest documents for the compatibility tests. The same bytes are parsed by the current
 // launcher (tests/test_manifest.cpp) and by the real 0.1.9 parser in tests/old/ (tests/test_legacy.cpp),
-// so "what the publisher writes" and "what an installed launcher accepts" are checked against one
+// so what a release publishes and what an installed launcher accepts are checked against one
 // document, not two hand-kept copies.
 //
-// The fifteen r14 sources are the ones in docs/FACTS.json; everything past them is synthetic, so a
+// The fifteen r14 sources are the published set; everything past them is synthetic, so a
 // document can grow to the 29-payload r16 set without touching a real game file.
 
 #include <cstddef>

@@ -43,7 +43,7 @@ void RunZipTests() {
         CHECK(Extract(zip, Five(), dest, error));
     }
     {
-        // T-080: extra validated entries are ignored, sixty-five is over the cap, four is incomplete.
+        // T-080: extra validated entries are ignored, 601 is over the cap, four is incomplete.
         const std::wstring zip6 = testutil::Path(L"zip-six.zip");
         std::vector<testzip::Item> six;
         for (const std::string& name : Five()) six.push_back(Item(name, "data"));

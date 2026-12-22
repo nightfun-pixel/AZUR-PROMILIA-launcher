@@ -1,7 +1,7 @@
 #pragma once
 // The translation pack embedded in BLUEWARD for the official Electron launcher. It is generated
-// from launcher-ru/ru.json, launcher-ru/news.json and the two redrawn start-button images, so the
-// Node patcher and the launcher button always apply the same text.
+// from the translation pack sources and the two redrawn start-button images, so the launcher
+// button applies the same text as the standalone patcher.
 
 #include <string>
 #include <string_view>

@@ -1,10 +1,10 @@
-// Compatibility oracle: BLUEWARD 0.1.9's manifest parser, copied verbatim from tag
-// launcher-v0.1.9 (commit bdd4b25), src/core/manifest.h.  The only change is none: the header
-// is self-contained.  Do not "fix" it — tests/test_legacy.cpp uses it to prove that a document
-// the publisher writes today still parses on the launcher people actually have installed.
+// Compatibility oracle: BLUEWARD 0.1.9's manifest parser, copied from tag launcher-v0.1.9
+// (commit bdd4b25), src/core/manifest.h with only the copied header include changed. Do not
+// "fix" it: tests/test_legacy.cpp uses it to prove that a document released today still parses
+// on the launcher people actually have installed.
 #pragma once
 // The update feed: one manifest that describes the current patch archive and the current launcher.
-// Schema 1 is produced by the Studio publisher; this file validates it strictly before any byte of
+// Schema 1 is produced for a release; this file validates it strictly before any byte of
 // the game is touched.
 
 #include <cstddef>

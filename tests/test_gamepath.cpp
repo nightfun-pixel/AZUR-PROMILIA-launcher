@@ -184,7 +184,7 @@ void RunGamePathTests() {
     }
 
     // Revision detection with several manifests per package. Each case builds a %TEMP% tree; the
-    // numbering follows game-inspect/revision-3283940/REPORT.md section 4.5.
+    // numbering follows the 3283940 manifest case list.
     auto build = [&](const wchar_t* leaf, testgame::Synthetic& tree) {
         return testgame::Build(testutil::Path(leaf), L"3075915", tree, error);
     };
