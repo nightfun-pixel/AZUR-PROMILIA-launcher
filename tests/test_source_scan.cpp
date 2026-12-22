@@ -101,4 +101,12 @@ void RunSourceScanTests() {
         if (!revisionOffender.empty()) break;
     }
     CHECK_MSG(revisionOffender.empty(), revisionOffender + " hardcodes revision " + revisionValue);
+
+    // 0.1.0..0.2.1: `exePath_ = ExePath();` inside App resolved to the App::ExePath() accessor, so
+    // the running launcher path was always empty and self-update dropped the new build on the
+    // drive root and failed to start it (Windows 123). The call must stay namespace-qualified.
+    const std::string appSource = ReadAll(std::wstring(BLUEWARD_SOURCE_DIR) + L"\\src\\app\\app.cpp");
+    CHECK(!appSource.empty());
+    CHECK(appSource.find("exePath_ = blueward::ExePath();") != std::string::npos);
+    CHECK(appSource.find("exePath_ = ExePath();") == std::string::npos);
 }

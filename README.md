@@ -4,7 +4,7 @@
 
 BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 600 resource files inside the game (5 to 16 in the schema 1 compatibility document, 64 in the current 35620693 release) with a Russian translation archive published in this repository's releases, puts the original files back on demand, and can return to the translation version it replaced. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
 
-Product version `0.2.1`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
+Product version `0.2.2`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
 
 For JP 1.0.2 the launcher checks local copies first. It can restore missing and damaged resources from the official game CDN and Yostar's package CDN. It decodes gzip manifests and verifies each original against the expected size and SHA-256 before replacing the file. Close the game and exit Yostar, including its tray icon, before repair. Older releases can still provide explicit repair URLs.
 

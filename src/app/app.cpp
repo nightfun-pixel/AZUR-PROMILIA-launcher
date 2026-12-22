@@ -58,7 +58,9 @@ App::~App() { Shutdown(); }
 
 bool App::Init(HINSTANCE instance) {
     instance_ = instance;
-    exePath_ = ExePath();
+    // Qualified on purpose: inside App an unqualified ExePath() is the accessor below and would
+    // assign exePath_ to itself, leaving it empty and breaking self-update (E_SELFUPDATE_START).
+    exePath_ = blueward::ExePath();
     exeDir_ = ParentDir(exePath_);
     stateDir_ = DefaultStateDir();
     logsDir_ = DefaultLogsDir();
