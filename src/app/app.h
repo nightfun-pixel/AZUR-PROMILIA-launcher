@@ -56,6 +56,8 @@ public:
 
     void RefreshState();
     void StartInstall();
+    void StartGameUpdateAndPatch();
+    void ClearOriginalsCacheAction();
     void StartRepair();
     void StartRepairAndInstall();
     void StartRestore();

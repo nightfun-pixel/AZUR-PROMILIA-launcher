@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/http.h"
+#include "core/manifest.h"
 #include "core/version.h"
 
 void RunHttpTests() {
@@ -109,5 +110,23 @@ void RunHttpTests() {
                                                        [](const void*, std::size_t) { return true; });
         CHECK(!result.completed);
         CHECK(!result.error.empty());
+    }
+    {
+        std::string why;
+        CHECK(blueward::IsAllowedOfficialApiUrl("https://version.azurpromilia.jp/version/client/v1_0/patch", why));
+        CHECK(blueward::IsAllowedOfficialApiUrl("https://version.azurpromilia.jp/version/client/v1_0/getcdn", why));
+        CHECK(!blueward::IsAllowedOfficialApiUrl("http://version.azurpromilia.jp/version/client/v1_0/patch", why));
+        CHECK(!blueward::IsAllowedOfficialApiUrl("https://version.azurpromilia.jp/other", why));
+        CHECK(!blueward::IsAllowedOfficialApiUrl("https://version.azurpromilia.jp:8443/version/client/v1_0/patch", why));
+        CHECK(!blueward::IsAllowedOfficialApiUrl("https://version.azurpromilia.jp/version/client/v1_0/patch?x=1", why));
+        CHECK(!blueward::IsAllowedOfficialApiUrl("https://user@version.azurpromilia.jp/version/client/v1_0/patch", why));
+
+        CHECK(blueward::IsAllowedGameCdnUrl("https://pjs-static.azurpromilia.jp/project-3/jp/windows/abc123.r", why));
+        CHECK(blueward::IsAllowedGameCdnUrl("https://pjs-static-back.azurpromilia.jp/project-3/jp/windows/0release_raw_base_package_35381908.bytes", why));
+        CHECK(blueward::IsAllowedGameCdnUrl("https://pjs-static-back.azurpromilia.jp/project-3/jp/windows/0release_raw_streaming_package_35381908.hash", why));
+        CHECK(!blueward::IsAllowedGameCdnUrl("https://pjs-static-back.azurpromilia.jp/project-3/jp/windows/0release_static_package_35381908.bytes", why));
+        CHECK(!blueward::IsAllowedGameCdnUrl("https://evil.example/project-3/jp/windows/abc123.r", why));
+        CHECK(!blueward::IsAllowedGameCdnUrl("https://pjs-static.azurpromilia.jp/project-3/jp/windows/abc123.r?a=b", why));
+        CHECK(blueward::IsAllowedUrl("https://pjs-static-back.azurpromilia.jp/project-3/jp/windows/abc123.r", why));
     }
 }

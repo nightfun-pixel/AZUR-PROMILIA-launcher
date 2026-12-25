@@ -220,7 +220,8 @@ bool PreviousAvailable(const std::wstring& gameDir, const std::wstring& stateRoo
 // returns the number of originals copied.
 int MigrateOriginals(const std::wstring& gameDir, const std::wstring& stateRoot);
 
-bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::wstring* installedAt = nullptr);
+bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::wstring* installedAt = nullptr,
+                      std::string* revision = nullptr);
 bool HasInstallState(const std::wstring& stateRoot);
 
 bool FindUnfinishedJournal(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,

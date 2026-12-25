@@ -148,13 +148,20 @@ void RunPageTests() {
         const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
         CHECK(model.isOutdated);
         CHECK(model.badge == L"Клиент устарел");
-        CHECK(model.title.find(L"Yostar") != std::wstring::npos);
         CHECK(model.lead.find(L"35107087") != std::wstring::npos);
         CHECK(model.lead.find(L"35381908") != std::wstring::npos);
+        const blueward::ui::UiButton* updateGame = Find(model, L"update_game");
+        CHECK(updateGame != nullptr && updateGame->primary && updateGame->enabled);
+        CHECK(updateGame && updateGame->label == L"Обновить игру и перевод");
         const blueward::ui::UiButton* yostar = Find(model, L"yostar");
-        CHECK(yostar != nullptr && yostar->primary && yostar->enabled);
+        CHECK(yostar != nullptr && !yostar->primary && yostar->enabled);
         CHECK(Find(model, L"check") != nullptr);
         CHECK(Find(model, L"install") == nullptr);
+
+        view.gameRunning = true;
+        const blueward::ui::UiModel runningModel = blueward::ui::BuildMain(view);
+        const blueward::ui::UiButton* updateDisabled = Find(runningModel, L"update_game");
+        CHECK(updateDisabled != nullptr && !updateDisabled->enabled);
     }
     {
         // Builtin-only tree ("resources not downloaded yet") distinguishes pending resources from missing patch.
@@ -301,11 +308,13 @@ void RunPageTests() {
 
         const blueward::ui::UiModel settings = blueward::ui::BuildSettings(view);
         CHECK(settings.page == blueward::ui::Page::Settings);
-        CHECK(settings.rows.size() == 5);
+        CHECK(settings.rows.size() == 6);
+        CHECK(FindRow(settings, L"Кэш оригиналов") != nullptr);
         CHECK(FindRow(settings, L"Telegram") != nullptr);
         CHECK(Find(settings, L"pick") != nullptr);
         CHECK(Find(settings, L"toggle") != nullptr);
         CHECK(Find(settings, L"toggles") != nullptr);
+        CHECK(Find(settings, L"clear_cache") != nullptr);
         CHECK(Find(settings, L"openlog") != nullptr);
         CHECK(settings.footer == blueward::msg::FromUtf8(blueward::msg::kAbout));
 

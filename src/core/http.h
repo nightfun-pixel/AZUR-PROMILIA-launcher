@@ -40,12 +40,25 @@ public:
     virtual ~HttpClient() = default;
     virtual HttpResult Get(const std::string& url, const std::vector<HttpHeader>& headers, const HeadersHandler& onHeaders,
                            const BodyHandler& onBody) = 0;
+    virtual HttpResult Post(const std::string& url, const std::vector<HttpHeader>& headers, const std::string& body,
+                            const HeadersHandler& onHeaders, const BodyHandler& onBody) {
+        (void)url;
+        (void)headers;
+        (void)body;
+        (void)onHeaders;
+        (void)onBody;
+        HttpResult result;
+        result.error = "POST not implemented";
+        return result;
+    }
 };
 
 class WinHttpClient final : public HttpClient {
 public:
     HttpResult Get(const std::string& url, const std::vector<HttpHeader>& headers, const HeadersHandler& onHeaders,
                    const BodyHandler& onBody) override;
+    HttpResult Post(const std::string& url, const std::vector<HttpHeader>& headers, const std::string& body,
+                    const HeadersHandler& onHeaders, const BodyHandler& onBody) override;
 };
 
 }  // namespace blueward

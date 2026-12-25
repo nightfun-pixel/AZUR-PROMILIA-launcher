@@ -47,12 +47,31 @@ struct OriginalEntry {
     std::uint64_t beforeSize = 0;
 };
 
+struct OriginalsCacheStats {
+    std::size_t fileCount = 0;
+    std::size_t revisionCount = 0;
+    std::uint64_t totalBytes = 0;
+};
+
 // A missing or damaged index reads as an empty list; the files themselves stay authoritative.
 void ReadOriginalsIndex(const std::wstring& stateRoot, std::vector<OriginalEntry>& entries);
-// Replaces the entry with the same target (case-insensitive) or appends it, then writes atomically.
+// Replaces the entry with the same (revision, target) (case-insensitive) or appends it, then writes
+// atomically so originals from multiple revisions coexist cleanly in schema 1.
 bool UpsertOriginal(const std::wstring& stateRoot, const OriginalEntry& entry, std::string& error);
-// Removes the entries of the given targets; a missing index is not an error.
-bool RemoveOriginals(const std::wstring& stateRoot, const std::vector<std::string>& targets, std::string& error);
+// Removes the entries of the given targets (optionally restricted to `revision`); a missing index
+// is not an error.
+bool RemoveOriginals(const std::wstring& stateRoot, const std::vector<std::string>& targets, std::string& error,
+                     std::string_view revision = {});
+
+// Smart cache maintenance: keeps `keepCurrentRev` plus up to `maxRevisions - 1` most recent
+// previous revision folders, dropping the oldest non-current revision folders when count >
+// `maxRevisions` or total bytes > `maxTotalBytes`. Never touches `originals\prev\`.
+bool PruneOriginalsCache(const std::wstring& stateRoot, const std::string& keepCurrentRev,
+                         std::size_t maxRevisions = 2, std::uint64_t maxTotalBytes = 2ull << 30);
+OriginalsCacheStats GetOriginalsCacheStats(const std::wstring& stateRoot);
+// Deletes cached numeric revision folders except `excludeActiveRev` (never deletes the active
+// installed translation's originals or `originals\prev\`) and updates `index.json`.
+bool ClearOriginalsCache(const std::wstring& stateRoot, const std::wstring& excludeActiveRev, std::string& error);
 
 // Copies target -> backup when the backup does not exist yet. `created` is false when an existing
 // backup was kept. An existing backup is never overwritten.

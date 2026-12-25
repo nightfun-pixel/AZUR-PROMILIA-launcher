@@ -15,11 +15,11 @@ namespace blueward::ui {
 
 enum class Page { Main, Files, Settings };
 
-enum class Job { None, Checking, Installing, Restoring, Updating, Launcher };
+enum class Job { None, Checking, Installing, Restoring, Updating, UpdatingGame, Launcher };
 
 // The action a click started. App keeps the last one so "Повторить" can re-run exactly what
 // failed instead of guessing from an error-code substring.
-enum class Action { None, Install, Restore, Previous, Recover, Launcher, SelfUpdate, CheckFeed, Play, Repair, RepairAndInstall, OpenYostar };
+enum class Action { None, Install, Restore, Previous, Recover, Launcher, SelfUpdate, CheckFeed, Play, Repair, RepairAndInstall, OpenYostar, UpdateGameAndPatch, ClearOriginalsCache };
 
 struct AppView {
     Page page = Page::Main;
@@ -84,6 +84,8 @@ struct AppView {
     int repairUnfixable = 0;
     std::uint64_t repairRemoteBytes = 0;
     std::wstring stageNote;
+    std::size_t originalsCacheCount = 0;
+    std::uint64_t originalsCacheBytes = 0;
     std::vector<std::pair<std::wstring, std::wstring>> packageRevisions;
 };
 

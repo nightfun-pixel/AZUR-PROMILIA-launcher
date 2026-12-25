@@ -1137,4 +1137,59 @@ void RunInstallerTests() {
         CHECK(code.empty());
         for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == testgame::AfterBody(i));
     }
+    {
+        // Regression for cross-revision upgrade (E_BACKUP_CREATE): after installing rev A, a game
+        // update moves the local revision to rev B while a built-in/unchanged file still carries
+        // rev A's translated bytes on disk and its vanilla original sits in originals\<revA>\.
+        // Installing rev B's full patch must adopt the verified vanilla original into
+        // originals\<revB>\ instead of copying the translated bytes from disk.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"cross-revision-adopt", L"3219598"), fixture.error);
+        CHECK(fixture.Install());
+
+        const std::wstring revB = L"3273853";
+        const std::wstring oldManifest =
+            fixture.patch.gameDir + L"\\AzurPromiliaJP_Data\\.res\\default_package\\ManifestFiles\\0release_default_package_3219598.bytes";
+        const std::wstring oldHash =
+            fixture.patch.gameDir + L"\\AzurPromiliaJP_Data\\.res\\default_package\\ManifestFiles\\0release_default_package_3219598.hash";
+        const std::wstring newManifest =
+            fixture.patch.gameDir + L"\\AzurPromiliaJP_Data\\.res\\default_package\\ManifestFiles\\0release_default_package_3273853.bytes";
+        const std::wstring newHash =
+            fixture.patch.gameDir + L"\\AzurPromiliaJP_Data\\.res\\default_package\\ManifestFiles\\0release_default_package_3273853.hash";
+        blueward::RemoveFile(oldManifest);
+        blueward::RemoveFile(oldHash);
+        const std::string manifestBytes = testgame::DeltaManifestBytes("default_package", "3273853");
+        std::string manifestMd5;
+        CHECK(blueward::Md5String(manifestBytes, manifestMd5));
+        CHECK(testutil::Write(newManifest, manifestBytes));
+        CHECK(testutil::Write(newHash, manifestMd5));
+
+        Version vB;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.12.25-1", 'c', vB, makeError), makeError);
+        vB.manifest.patch.resourceRevision = "3273853";
+
+        // Confirm target 0 still holds rev A's translated bytes on disk, not vanilla.
+        CHECK(testutil::Read(fixture.patch.TargetPath(0)) == testgame::AfterBody(0));
+
+        std::wstring message;
+        std::string code;
+        CHECK_MSG(InstallVersion(fixture, vB, message, &code), blueward::Narrow(message));
+        CHECK_MSG(code.empty(), code);
+
+        // Verify rev B's backup slot holds the vanilla original, not rev A's translated bytes.
+        std::wstring revBSlot;
+        std::string slotErr;
+        CHECK(blueward::OriginalsPath(fixture.state, "3273853", fixture.Target(0), revBSlot, slotErr));
+        CHECK(testutil::Read(revBSlot) == testgame::BeforeBody(0));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == vB.after[i]);
+
+        // Restore must bring back the exact vanilla originals.
+        message.clear();
+        code.clear();
+        CHECK_MSG(blueward::RestoreInstall(fixture.patch.gameDir, fixture.state, fixture.backups, [] { return false; }, message, &code),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == testgame::BeforeBody(i));
+    }
 }

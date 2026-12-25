@@ -3,6 +3,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <set>
 
 #include "core/fileio.h"
 #include "core/json.h"
@@ -295,21 +298,28 @@ bool UpsertOriginal(const std::wstring& stateRoot, const OriginalEntry& entry, s
     std::vector<OriginalEntry> entries;
     ReadOriginalsIndex(stateRoot, entries);
     const std::string target = LowerAscii(entry.target);
+    const std::string revision = LowerAscii(entry.revision);
     entries.erase(std::remove_if(entries.begin(), entries.end(),
-                                 [&](const OriginalEntry& existing) { return LowerAscii(existing.target) == target; }),
+                                 [&](const OriginalEntry& existing) {
+                                     return LowerAscii(existing.target) == target &&
+                                            LowerAscii(existing.revision) == revision;
+                                 }),
                   entries.end());
     entries.push_back(entry);
     return WriteOriginalsIndex(stateRoot, entries, error);
 }
 
-bool RemoveOriginals(const std::wstring& stateRoot, const std::vector<std::string>& targets, std::string& error) {
+bool RemoveOriginals(const std::wstring& stateRoot, const std::vector<std::string>& targets, std::string& error,
+                     std::string_view revision) {
     error.clear();
     if (targets.empty() || !FileExists(OriginalsIndexPath(stateRoot))) return true;
     std::vector<OriginalEntry> entries;
     ReadOriginalsIndex(stateRoot, entries);
-    std::size_t before = entries.size();
+    const std::string revFilter = LowerAscii(std::string(revision));
+    const std::size_t before = entries.size();
     entries.erase(std::remove_if(entries.begin(), entries.end(),
                                  [&](const OriginalEntry& entry) {
+                                     if (!revFilter.empty() && LowerAscii(entry.revision) != revFilter) return false;
                                      const std::string lower = LowerAscii(entry.target);
                                      return std::find_if(targets.begin(), targets.end(), [&](const std::string& target) {
                                                 return LowerAscii(target) == lower;
@@ -318,6 +328,159 @@ bool RemoveOriginals(const std::wstring& stateRoot, const std::vector<std::strin
                   entries.end());
     if (entries.size() == before) return true;
     return WriteOriginalsIndex(stateRoot, entries, error);
+}
+
+namespace {
+
+struct CachedRevisionDir {
+    std::string name;
+    std::wstring path;
+    std::size_t fileCount = 0;
+    std::uint64_t totalBytes = 0;
+    std::string latestStoredAt;
+    std::uint64_t numeric = 0;
+};
+
+std::vector<CachedRevisionDir> ScanRevisionDirs(const std::wstring& stateRoot, const std::vector<OriginalEntry>& entries) {
+    std::vector<CachedRevisionDir> out;
+    const std::wstring root = OriginalsRoot(stateRoot);
+    if (!DirExists(root)) return out;
+    std::map<std::string, std::string> newestByRev;
+    for (const OriginalEntry& entry : entries) {
+        if (!IsDigits(entry.revision, 12)) continue;
+        auto& newest = newestByRev[entry.revision];
+        if (entry.storedAt > newest) newest = entry.storedAt;
+    }
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((root + L"\\*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return out;
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+        const std::wstring wname = data.cFileName;
+        if (wname == L"." || wname == L".." || _wcsicmp(wname.c_str(), L"prev") == 0) continue;
+        const std::string name = Narrow(wname);
+        if (!IsDigits(name, 12)) continue;
+        CachedRevisionDir rev;
+        rev.name = name;
+        rev.path = root + L"\\" + wname;
+        rev.numeric = std::strtoull(name.c_str(), nullptr, 10);
+        const auto it = newestByRev.find(name);
+        if (it != newestByRev.end()) rev.latestStoredAt = it->second;
+        for (const std::wstring& file : ListFiles(rev.path)) {
+            ++rev.fileCount;
+            rev.totalBytes += FileSize(file);
+        }
+        out.push_back(std::move(rev));
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return out;
+}
+
+bool EntryBelongsToRevision(const OriginalEntry& entry, const std::string& rev) {
+    if (entry.revision == rev) return true;
+    const std::string prefix = rev + "\\";
+    return entry.stored.rfind(prefix, 0) == 0;
+}
+
+}  // namespace
+
+OriginalsCacheStats GetOriginalsCacheStats(const std::wstring& stateRoot) {
+    OriginalsCacheStats stats;
+    std::vector<OriginalEntry> entries;
+    const auto dirs = ScanRevisionDirs(stateRoot, entries);
+    stats.revisionCount = dirs.size();
+    for (const CachedRevisionDir& dir : dirs) {
+        stats.fileCount += dir.fileCount;
+        stats.totalBytes += dir.totalBytes;
+    }
+    return stats;
+}
+
+bool PruneOriginalsCache(const std::wstring& stateRoot, const std::string& keepCurrentRev,
+                         std::size_t maxRevisions, std::uint64_t maxTotalBytes) {
+    std::vector<OriginalEntry> entries;
+    ReadOriginalsIndex(stateRoot, entries);
+    std::vector<CachedRevisionDir> dirs = ScanRevisionDirs(stateRoot, entries);
+    if (dirs.empty()) return true;
+
+    std::uint64_t totalBytes = 0;
+    std::vector<CachedRevisionDir> others;
+    std::size_t keptCount = 0;
+    for (const CachedRevisionDir& dir : dirs) {
+        totalBytes += dir.totalBytes;
+        if (!keepCurrentRev.empty() && dir.name == keepCurrentRev) {
+            ++keptCount;
+        } else {
+            others.push_back(dir);
+        }
+    }
+    // Oldest first: lowest stored_at timestamp, then lowest numeric revision.
+    std::sort(others.begin(), others.end(), [](const CachedRevisionDir& a, const CachedRevisionDir& b) {
+        if (a.latestStoredAt != b.latestStoredAt) return a.latestStoredAt < b.latestStoredAt;
+        return a.numeric < b.numeric;
+    });
+
+    std::set<std::string> dropped;
+    std::size_t remainingCount = keptCount + others.size();
+    for (const CachedRevisionDir& dir : others) {
+        const bool overCount = remainingCount > maxRevisions;
+        const bool overBytes = totalBytes > maxTotalBytes;
+        if (!overCount && !overBytes) break;
+        if (!DeleteTree(dir.path)) continue;
+        dropped.insert(dir.name);
+        --remainingCount;
+        totalBytes = totalBytes >= dir.totalBytes ? totalBytes - dir.totalBytes : 0;
+    }
+    if (dropped.empty()) return true;
+
+    const std::size_t before = entries.size();
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                 [&](const OriginalEntry& entry) {
+                                     for (const std::string& rev : dropped)
+                                         if (EntryBelongsToRevision(entry, rev)) return true;
+                                     return false;
+                                 }),
+                  entries.end());
+    if (entries.size() == before) return true;
+    std::string error;
+    return WriteOriginalsIndex(stateRoot, entries, error);
+}
+
+bool ClearOriginalsCache(const std::wstring& stateRoot, const std::wstring& excludeActiveRev, std::string& error) {
+    error.clear();
+    const std::string active = Narrow(excludeActiveRev);
+    std::vector<OriginalEntry> entries;
+    ReadOriginalsIndex(stateRoot, entries);
+    const std::vector<CachedRevisionDir> dirs = ScanRevisionDirs(stateRoot, entries);
+    std::set<std::string> dropped;
+    bool allOk = true;
+    for (const CachedRevisionDir& dir : dirs) {
+        if (!active.empty() && dir.name == active) continue;
+        if (!DeleteTree(dir.path)) {
+            error = "cannot remove cached originals for revision " + dir.name;
+            allOk = false;
+            continue;
+        }
+        dropped.insert(dir.name);
+    }
+    if (!dropped.empty() && FileExists(OriginalsIndexPath(stateRoot))) {
+        const std::size_t before = entries.size();
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                     [&](const OriginalEntry& entry) {
+                                         for (const std::string& rev : dropped)
+                                             if (EntryBelongsToRevision(entry, rev)) return true;
+                                         return false;
+                                     }),
+                      entries.end());
+        if (entries.size() != before) {
+            std::string writeError;
+            if (!WriteOriginalsIndex(stateRoot, entries, writeError)) {
+                if (error.empty()) error = writeError;
+                allOk = false;
+            }
+        }
+    }
+    return allOk;
 }
 
 bool BackupOnce(const std::wstring& target, const std::wstring& backup, bool& created, std::string& error) {

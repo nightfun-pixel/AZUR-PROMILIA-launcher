@@ -229,6 +229,8 @@ void LauncherWindow::Activate(const std::wstring& id) {
     else if (id == L"github") app_->OpenUrl(view.github);
     else if (id == L"check") app_->CheckFeed(true);
     else if (id == L"install") app_->StartInstall();
+    else if (id == L"update_game") app_->StartGameUpdateAndPatch();
+    else if (id == L"clear_cache") app_->ClearOriginalsCacheAction();
     else if (id == L"repair") app_->StartRepair();
     else if (id == L"repair_install") app_->StartRepairAndInstall();
     else if (id == L"restore") app_->StartRestore();

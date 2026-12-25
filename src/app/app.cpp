@@ -9,8 +9,10 @@
 #include <cstring>
 
 #include "app/window.h"
+#include "core/backup.h"
 #include "core/download.h"
 #include "core/fileio.h"
+#include "core/game_updater.h"
 #include "core/gamepath.h"
 #include "core/http.h"
 #include "core/launcher_pack.h"
@@ -164,6 +166,9 @@ void App::RefreshState() {
     view_.installedVersion = Widen(installed);
     view_.installedAt = installedAt;
     view_.previousAvailable = view_.installed && PreviousAvailable(config_.gamePath, stateDir_);
+    const OriginalsCacheStats cacheStats = GetOriginalsCacheStats(stateDir_);
+    view_.originalsCacheCount = cacheStats.fileCount;
+    view_.originalsCacheBytes = cacheStats.totalBytes;
     view_.launcherVersion = kBluewardVersionW;
     view_.video = config_.video;
     view_.checkUpdates = config_.checkUpdates;
@@ -246,7 +251,7 @@ void App::PollProgress() {
         lastSampleTick_ = nowMs;
     }
 
-    if (view_.job == ui::Job::Installing || view_.job == ui::Job::Checking) {
+    if (view_.job == ui::Job::Installing || view_.job == ui::Job::UpdatingGame || view_.job == ui::Job::Checking) {
         view_.progress = total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0;
         view_.indeterminate = total == 0;
         std::wstring note;
@@ -260,6 +265,10 @@ void App::PollProgress() {
         } else if (lastAction_ == ui::Action::Repair || lastAction_ == ui::Action::RepairAndInstall) {
             view_.status = msg::FromUtf8(phase == static_cast<int>(InstallPhase::Verifying) ? msg::kRepairVerifying
                                                                                             : msg::kRepairing);
+        } else if (view_.job == ui::Job::UpdatingGame) {
+            view_.status = phase == static_cast<int>(InstallPhase::Downloading) ? L"Скачиваем обновление игры…"
+                           : phase == static_cast<int>(InstallPhase::Verifying) ? L"Проверяем файлы игры…"
+                                                                                : L"Обновляем игру…";
         } else {
             view_.status = PhaseStatus(phase);
         }
@@ -433,8 +442,8 @@ void App::TakeCheckResult() {
         if (checkFeed_.status == FeedStatus::Available) {
             view_.patchAvailable = true;
             view_.noPatch = false;
-            view_.gameOutdated = false;
-            view_.latestAvailableRevision.clear();
+            view_.gameOutdated = checkFeed_.gameOutdated;
+            view_.latestAvailableRevision = Widen(checkFeed_.latestAvailableRevision);
             view_.requiredRevision = Widen(checkFeed_.patchManifest.patch.resourceRevision);
             view_.latestPatch = Widen(checkFeed_.patchManifest.patch.version);
             view_.downloadSizeBytes = checkFeed_.patchManifest.patch.size;
@@ -671,6 +680,221 @@ void App::StartInstall() {
         }
     });
     if (window_) window_->Invalidate();
+}
+
+void App::StartGameUpdateAndPatch() {
+    if (busy_) return;
+    lastAction_ = ui::Action::UpdateGameAndPatch;
+    if (!IsGameDir(config_.gamePath)) {
+        lastFailedAction_ = lastAction_;
+        SetError(msg::FromUtf8(msg::kGameInvalid));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (GameProcessesRunning(IsProcessRunning)) {
+        lastFailedAction_ = lastAction_;
+        SetError(msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (worker_.joinable()) worker_.join();
+    busy_ = true;
+    cancel_ = false;
+    phase_ = static_cast<int>(InstallPhase::Checking);
+    stage_ = 0;
+    done_ = 0;
+    total_ = 0;
+    view_.job = ui::Job::UpdatingGame;
+    view_.status = ui::ActionStatus(ui::Action::UpdateGameAndPatch);
+    view_.progress = 0.0;
+    ClearError();
+    const std::wstring gameDir = config_.gamePath;
+    const std::string feedUrl = FeedUrl();
+    worker_ = std::thread([this, gameDir, feedUrl] {
+        auto* result = new JobResult();
+        std::wstring message;
+        std::string error;
+        std::string code;
+        bool ok = false;
+        WinHttpClient http;
+        if (GameProcessesRunning(IsProcessRunning)) {
+            code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
+            message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
+        } else {
+            const RevisionInfo local = DetectLocalRevision(gameDir);
+            auto revFor = [&](const wchar_t* pkg) {
+                const auto it = local.packageRevisions.find(pkg);
+                return it != local.packageRevisions.end() ? Narrow(it->second) : std::string("0");
+            };
+            const std::string hotVersion = revFor(L"static_package") + "." + revFor(L"raw_base_package") + "." +
+                                           revFor(L"default_package") + "." + revFor(L"raw_nostreaming_package") + "." +
+                                           revFor(L"raw_streaming_package");
+            UpstreamPatchInfo upstream;
+            const std::wstring stageRoot = stagingDir_ + L"\\game-update";
+            if (!QueryUpstreamPatch(http, Narrow(ReadGameVersion(gameDir)), upstream, error, kOfficialPatchApiUrl, hotVersion)) {
+                code = "E_GAME_UPDATE_API";
+                message = L"Не удалось получить данные обновления игры: " + Widen(error);
+            } else {
+                GameUpdatePlan plan;
+                const ProgressFn planProg = [this](const char*, std::uint64_t done, std::uint64_t total) {
+                    stage_ = 0;
+                    phase_ = static_cast<int>(InstallPhase::Checking);
+                    done_ = done;
+                    total_ = total;
+                    return !cancel_.load();
+                };
+                if (!PlanGameUpdate(http, gameDir, stateDir_, stageRoot, upstream, plan, cancel_, planProg, error)) {
+                    code = error == "cancelled" ? "" : "E_GAME_UPDATE_PLAN";
+                    message = error == "cancelled" ? L"Обновление игры отменено."
+                                                   : L"Не удалось подготовить план обновления: " + Widen(error);
+                } else if (plan.majorClientUpdateRequired) {
+                    code = "E_GAME_MAJOR_UPDATE";
+                    message = L"Требуется крупное обновление клиента через официальный лаунчер Yostar.";
+                } else {
+                    GameUpdateOptions opts;
+                    opts.gameRunning = [] { return GameProcessesRunning(IsProcessRunning); };
+                    opts.cancel = &cancel_;
+                    opts.stageNote = [this](const std::wstring& note) {
+                        std::lock_guard lock(progressLock_);
+                        repairNote_ = note;
+                    };
+                    opts.progress = [this](const char* ph, std::uint64_t done, std::uint64_t total) {
+                        stage_ = 1;
+                        phase_ = std::strcmp(ph, "verifying") == 0 ? static_cast<int>(InstallPhase::Verifying)
+                                                                   : static_cast<int>(InstallPhase::Downloading);
+                        done_ = done;
+                        total_ = total;
+                        return !cancel_.load();
+                    };
+                    GameUpdateReport report;
+                    if (!ApplyGameUpdate(http, plan, stateDir_, backupsDir_, stageRoot, opts, report, message, &code)) {
+                        if (code == "E_CANCELLED") code.clear();
+                    } else {
+                        // Game is now at the target revision; install translation immediately if published.
+                        {
+                            std::lock_guard lock(progressLock_);
+                            repairNote_ = L"Ищем перевод для ревизии " + Widen(plan.targetRevision) + L"…";
+                        }
+                        FeedCheck feed;
+                        const FeedStatus feedStatus =
+                            FetchFeed(http, Narrow(LocalResourceRevision(gameDir)), feed, error, feedUrl);
+                        if (feedStatus == FeedStatus::Available) {
+                            InstallPlan patchPlan;
+                            if (!BuildPlan(feed.patchManifest, gameDir, patchPlan, error)) {
+                                code = patchPlan.errorCode.empty() ? "E_TARGET" : patchPlan.errorCode;
+                                message = L"Игра обновлена, но не удалось подготовить перевод: " + Widen(error);
+                            } else {
+                                const std::wstring sha12 = Widen(patchPlan.zipSha256.substr(0, 12));
+                                const std::wstring zip =
+                                    downloadsDir_ + L"\\patch-" + Widen(patchPlan.resourceRevision) + L"-" + sha12 + L".zip";
+                                const std::wstring part = zip + L".part";
+                                bool zipReady = false;
+                                std::string existingHash;
+                                if (FileExists(zip) && FileSize(zip) == patchPlan.zipSize &&
+                                    Sha256File(zip, existingHash) && existingHash == patchPlan.zipSha256) {
+                                    zipReady = true;
+                                } else {
+                                    DownloadResult dl = DownloadToPart(
+                                        http, patchPlan.archiveUrl, part, patchPlan.zipSize, patchPlan.zipSha256,
+                                        [this](const char* ph, std::uint64_t done, std::uint64_t total) {
+                                            stage_ = 2;
+                                            phase_ = std::strcmp(ph, "verifying") == 0
+                                                         ? static_cast<int>(InstallPhase::Verifying)
+                                                         : static_cast<int>(InstallPhase::Downloading);
+                                            done_ = done;
+                                            total_ = total;
+                                            return !cancel_.load();
+                                        },
+                                        cancel_);
+                                    if (!dl.ok) {
+                                        code = dl.cancelled ? "" : "E_DOWNLOAD";
+                                        message = dl.cancelled
+                                                      ? L"Игра обновлена; загрузка перевода отменена."
+                                                      : L"Игра обновлена, но не удалось скачать перевод: " + Widen(dl.error);
+                                    } else {
+                                        RemoveFile(zip);
+                                        if (MoveFileExW(part.c_str(), zip.c_str(),
+                                                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                                            zipReady = true;
+                                        } else {
+                                            code = "E_DOWNLOAD";
+                                            message = L"Игра обновлена, но не удалось сохранить архив перевода.";
+                                        }
+                                    }
+                                }
+                                if (zipReady) {
+                                    const std::wstring patchStage = stagingDir_ + L"\\" + Widen(patchPlan.resourceRevision) +
+                                                                    L"-" + Widen(patchPlan.patchVersion) + L"-" + sha12;
+                                    InstallOptions iopts;
+                                    iopts.gameRunning = [] { return GameProcessesRunning(IsProcessRunning); };
+                                    iopts.cancel = &cancel_;
+                                    iopts.phase = [this](InstallPhase installPhase) {
+                                        phase_ = static_cast<int>(installPhase);
+                                        stage_ = (installPhase == InstallPhase::Installing || installPhase == InstallPhase::Done)
+                                                     ? 3
+                                                     : 2;
+                                    };
+                                    iopts.progress = [this](const char*, std::uint64_t done, std::uint64_t total) {
+                                        done_ = done;
+                                        total_ = total;
+                                        return !cancel_.load();
+                                    };
+                                    InstallReport ireport;
+                                    std::wstring patchMsg;
+                                    ok = ApplyInstall(patchPlan, zip, patchStage, stateDir_, backupsDir_, iopts, ireport,
+                                                      patchMsg);
+                                    code = ireport.code;
+                                    message = ok ? (L"Игра обновлена до " + Widen(plan.targetRevision) + L". " + patchMsg)
+                                                 : (L"Игра обновлена, но перевод не установлен: " + patchMsg);
+                                }
+                            }
+                        } else {
+                            ok = true;
+                            result->noPatch = feedStatus == FeedStatus::NoPatch;
+                            message = L"Игра обновлена до ревизии " + Widen(plan.targetRevision) +
+                                      L". Перевод для неё ещё не выпущен.";
+                        }
+                    }
+                }
+            }
+        }
+        result->ok = ok;
+        result->code = code;
+        result->message = message;
+        result->refresh = true;
+        if (window_ && window_->hwnd()) {
+            if (!PostMessageW(window_->hwnd(), kMsgJobDone, 0, reinterpret_cast<LPARAM>(result))) delete result;
+        } else {
+            delete result;
+        }
+    });
+    if (window_) window_->Invalidate();
+}
+
+void App::ClearOriginalsCacheAction() {
+    if (busy_) return;
+    std::string installedVer, activeRev;
+    const bool hasActive = InstalledVersion(stateDir_, installedVer, nullptr, &activeRev);
+    std::string error;
+    const std::wstring exclude = hasActive ? Widen(activeRev) : std::wstring();
+    const OriginalsCacheStats before = GetOriginalsCacheStats(stateDir_);
+    if (!ClearOriginalsCache(stateDir_, exclude, error)) {
+        SetError(L"Не удалось очистить кэш оригиналов: " + Widen(error));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    RefreshState();
+    const std::uint64_t freed = before.totalBytes >= view_.originalsCacheBytes
+                                    ? before.totalBytes - view_.originalsCacheBytes
+                                    : 0;
+    if (freed > 0) {
+        SetFeedback(L"Освобождено " + ui::FormatBytes(freed));
+    } else if (hasActive && view_.originalsCacheCount > 0) {
+        SetFeedback(L"Старый кэш пуст; оригиналы активного перевода сохранены");
+    } else {
+        SetFeedback(L"Кэш оригиналов уже пуст");
+    }
+    LogInfo(L"очистка кэша оригиналов: освобождено " + std::to_wstring(freed) + L" Б");
 }
 
 void App::StartRepair() { StartRepairJob(false); }
@@ -1105,9 +1329,11 @@ void App::RetryLastAction() {
         case ui::Action::Play: StartGame(); break;
         case ui::Action::OpenYostar: LaunchYostar(); break;
         case ui::Action::Repair: StartRepair(); break;
+        case ui::Action::UpdateGameAndPatch: StartGameUpdateAndPatch(); break;
         case ui::Action::RepairAndInstall:
         case ui::Action::Install:
         case ui::Action::None: StartInstall(); break;
+        case ui::Action::ClearOriginalsCache: ClearOriginalsCacheAction(); break;
     }
 }
 

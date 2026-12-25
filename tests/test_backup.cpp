@@ -143,6 +143,17 @@ void RunBackupTests() {
         blueward::ReadOriginalsIndex(state, entries);
         CHECK(entries.size() == 1);
         if (!entries.empty()) CHECK(entries[0].origin == "adopted");
+        // Different revision for the same target must coexist cleanly.
+        blueward::OriginalEntry second = entry;
+        second.revision = "35381908";
+        second.stored = "35381908\\y.r.apbak";
+        second.origin = "install";
+        CHECK(blueward::UpsertOriginal(state, second, error));
+        blueward::ReadOriginalsIndex(state, entries);
+        CHECK(entries.size() == 2);
+        CHECK(blueward::RemoveOriginals(state, {"azurpromiliajp_data/.res/x/y.r"}, error, "3283940"));
+        blueward::ReadOriginalsIndex(state, entries);
+        CHECK(entries.size() == 1 && entries[0].revision == "35381908");
         CHECK(blueward::RemoveOriginals(state, {"azurpromiliajp_data/.res/x/y.r"}, error));
         blueward::ReadOriginalsIndex(state, entries);
         CHECK(entries.empty());

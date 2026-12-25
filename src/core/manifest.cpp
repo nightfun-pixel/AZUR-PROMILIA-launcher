@@ -385,6 +385,27 @@ bool ManifestPackageBasename(std::string_view name) {
     return IsDigits(rest.substr(0, rest.size() - suffix), 12);
 }
 
+bool DeltaManifestBasename(std::string_view name) {
+    for (const std::string_view prefix : {
+             "0release_default_package_",
+             "0release_raw_base_package_",
+             "0release_raw_nostreaming_package_",
+             "0release_raw_streaming_package_",
+         }) {
+        if (name.rfind(prefix, 0) != 0) continue;
+        const std::string_view rest = name.substr(prefix.size());
+        std::size_t suffix = 0;
+        if (rest.size() > 6 && rest.compare(rest.size() - 6, 6, ".bytes") == 0)
+            suffix = 6;
+        else if (rest.size() > 5 && rest.compare(rest.size() - 5, 5, ".hash") == 0)
+            suffix = 5;
+        else
+            return false;
+        return IsDigits(rest.substr(0, rest.size() - suffix), 12);
+    }
+    return false;
+}
+
 bool StreamingAssetsTarget(std::string_view target, std::string& why) {
     const std::string_view prefix = "AzurPromiliaJP_Data/StreamingAssets/.res/";
     if (target.rfind(prefix, 0) != 0) {
@@ -711,6 +732,85 @@ bool IsAllowedCdnRepairUrl(std::string_view url, std::string& why) {
     if (StreamingAssetsTarget(relative, why)) return true;
     why = "the launcher-pkg CDN repair URL must name resources.assets or a StreamingAssets/.res bundle";
     return false;
+}
+
+bool IsAllowedOfficialApiUrl(std::string_view url, std::string& why) {
+    const UrlParts parts = SplitUrl(url);
+    if (!parts.valid) {
+        why = "not a valid http or https address";
+        return false;
+    }
+    if (parts.credentials || parts.hasQuery || parts.hasFragment) {
+        why = "an official API URL with userinfo, a query or a fragment is refused";
+        return false;
+    }
+    if (IsLoopbackHost(parts.host)) return true;  // test-only loopback exception
+    if (parts.scheme != "https") {
+        why = "the official API URL must use HTTPS";
+        return false;
+    }
+    if (parts.host != "version.azurpromilia.jp") {
+        why = "only version.azurpromilia.jp is allowed for official API calls";
+        return false;
+    }
+    if (!StandardHttpsPort(parts)) {
+        why = "the official API URL must use port 443";
+        return false;
+    }
+    if (parts.trailingDot || parts.ipLiteral) {
+        why = "an official API URL with an IP literal or trailing dot is refused";
+        return false;
+    }
+    if (parts.path != "/version/client/v1_0/patch" && parts.path != "/version/client/v1_0/getcdn") {
+        why = "only /version/client/v1_0/patch and /version/client/v1_0/getcdn are allowed";
+        return false;
+    }
+    return true;
+}
+
+bool IsAllowedGameCdnUrl(std::string_view url, std::string& why) {
+    const UrlParts parts = SplitUrl(url);
+    if (!parts.valid) {
+        why = "not a valid http or https address";
+        return false;
+    }
+    if (parts.credentials || parts.hasQuery || parts.hasFragment) {
+        why = "a game CDN URL with userinfo, a query or a fragment is refused";
+        return false;
+    }
+    if (IsLoopbackHost(parts.host)) return true;  // test-only loopback exception
+    if (parts.scheme != "https") {
+        why = "the game CDN URL must use HTTPS";
+        return false;
+    }
+    if (parts.host != "pjs-static.azurpromilia.jp" && parts.host != "pjs-static-back.azurpromilia.jp") {
+        why = "only pjs-static.azurpromilia.jp and pjs-static-back.azurpromilia.jp are allowed";
+        return false;
+    }
+    if (!StandardHttpsPort(parts)) {
+        why = "the game CDN URL must use port 443";
+        return false;
+    }
+    if (parts.trailingDot || parts.ipLiteral) {
+        why = "a game CDN URL with an IP literal or trailing dot is refused";
+        return false;
+    }
+    const std::string_view prefix = "/project-3/jp/windows/";
+    if (parts.path.size() <= prefix.size() || parts.path.compare(0, prefix.size(), prefix) != 0) {
+        why = "the game CDN URL must stay under /project-3/jp/windows/";
+        return false;
+    }
+    const std::string_view name = std::string_view(parts.path).substr(prefix.size());
+    if (name.find('/') != std::string_view::npos) {
+        why = "the game CDN URL must name one file directly below the prefix";
+        return false;
+    }
+    std::string ignored;
+    if (!ValidBundleBasename(name, ignored) && !DeltaManifestBasename(name)) {
+        why = "a game CDN name must be [a-z0-9]+.r or 0release_<delta_pkg>_<rev>.bytes/.hash";
+        return false;
+    }
+    return true;
 }
 
 bool IsDeltaBundleTarget(std::string_view target, std::string& why) {

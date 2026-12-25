@@ -25,6 +25,7 @@ void RunConfigTests();
 void RunInstallerTests();
 void RunRepairTests();
 void RunCdnRepairTests();
+void RunGameUpdaterTests();
 void RunSelfUpdateTests();
 void RunSingleInstanceTests();
 void RunPageTests();
@@ -72,6 +73,8 @@ int main() {
     std::printf("repair done\n");
     RunCdnRepairTests();
     std::printf("cdn repair done\n");
+    RunGameUpdaterTests();
+    std::printf("game updater done\n");
     RunSelfUpdateTests();
     std::printf("selfupdate done\n");
     RunSingleInstanceTests();

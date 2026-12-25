@@ -16,6 +16,7 @@
 #include "core/errors.h"
 #include "core/fileio.h"
 #include "core/gamepath.h"
+#include "core/gzip.h"
 #include "core/http.h"
 #include "core/json.h"
 #include "core/log.h"
@@ -488,211 +489,6 @@ bool IsGzipManifestRepairUrl(const std::string& url) {
     return true;
 }
 
-class GzipReader {
-public:
-    ~GzipReader() {
-        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
-    }
-    GzipReader() = default;
-    GzipReader(const GzipReader&) = delete;
-    GzipReader& operator=(const GzipReader&) = delete;
-
-    bool Open(const std::wstring& path) {
-        handle_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (handle_ == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER size{};
-        if (!GetFileSizeEx(handle_, &size) || size.QuadPart < 0) return false;
-        remaining_ = static_cast<std::uint64_t>(size.QuadPart);
-        return true;
-    }
-    std::uint64_t Remaining() const { return remaining_; }
-    bool ReadExact(void* data, std::size_t size) {
-        if (size > remaining_) return false;
-        std::size_t got = 0;
-        if (!ReadChunk(data, size, got)) return false;
-        return got == size;
-    }
-    bool ReadChunk(void* data, std::size_t wanted, std::size_t& got) {
-        got = 0;
-        const std::uint64_t limit = (std::min)(static_cast<std::uint64_t>(wanted), remaining_);
-        auto* out = static_cast<unsigned char*>(data);
-        while (got < limit) {
-            DWORD n = 0;
-            const DWORD ask = static_cast<DWORD>((std::min)(static_cast<std::uint64_t>(limit - got), 1ull << 20));
-            if (!ReadFile(handle_, out + got, ask, &n, nullptr) || n == 0) return false;
-            got += n;
-            remaining_ -= n;
-        }
-        return true;
-    }
-
-private:
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-    std::uint64_t remaining_ = 0;
-};
-
-enum class GzipDecodeResult { Ok, Cancelled, Size, Invalid, Io };
-
-GzipDecodeResult DecodeGzipManifestFile(const std::wstring& source, const std::wstring& destination, std::uint64_t expectedSize,
-                                       const std::atomic<bool>& cancel) {
-    GzipReader reader;
-    if (!reader.Open(source)) return GzipDecodeResult::Io;
-    std::uint32_t headerCrc = MZ_CRC32_INIT;
-    auto readHeader = [&](void* data, std::size_t size) {
-        if (!reader.ReadExact(data, size)) return false;
-        headerCrc = static_cast<std::uint32_t>(
-            mz_crc32(headerCrc, static_cast<const mz_uint8*>(data), size));
-        return true;
-    };
-    unsigned char header[10];
-    if (!readHeader(header, sizeof header)) return GzipDecodeResult::Invalid;
-    if (header[0] != 0x1f || header[1] != 0x8b || header[2] != 8 || (header[3] & 0xE0) != 0)
-        return GzipDecodeResult::Invalid;
-    const unsigned char flags = header[3];
-    if ((flags & 0x04) != 0) {  // FEXTRA
-        unsigned char lengthBytes[2];
-        if (!readHeader(lengthBytes, 2)) return GzipDecodeResult::Invalid;
-        std::size_t extra = static_cast<std::size_t>(lengthBytes[0]) | (static_cast<std::size_t>(lengthBytes[1]) << 8);
-        unsigned char buffer[4096];
-        while (extra > 0) {
-            const std::size_t chunk = (std::min)(extra, sizeof buffer);
-            if (!readHeader(buffer, chunk)) return GzipDecodeResult::Invalid;
-            extra -= chunk;
-        }
-    }
-    for (const unsigned char fieldFlag : {0x08, 0x10}) {  // FNAME, FCOMMENT
-        if ((flags & fieldFlag) == 0) continue;
-        for (;;) {
-            unsigned char byte = 0;
-            if (!readHeader(&byte, 1)) return GzipDecodeResult::Invalid;
-            if (byte == 0) break;
-        }
-    }
-    if ((flags & 0x02) != 0) {  // FHCRC
-        unsigned char stored[2];
-        if (!reader.ReadExact(stored, 2)) return GzipDecodeResult::Invalid;
-        const std::uint32_t expected = headerCrc & 0xFFFFu;
-        const std::uint32_t actual = static_cast<std::uint32_t>(stored[0]) | (static_cast<std::uint32_t>(stored[1]) << 8);
-        if (expected != actual) return GzipDecodeResult::Invalid;
-    }
-
-    HANDLE out = CreateFileW(destination.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (out == INVALID_HANDLE_VALUE) return GzipDecodeResult::Io;
-    auto cleanup = [&] { CloseHandle(out); out = INVALID_HANDLE_VALUE; };
-
-    std::array<mz_uint8, TINFL_LZ_DICT_SIZE> dictionary{};
-    tinfl_decompressor decompressor;
-    tinfl_init(&decompressor);
-    std::vector<unsigned char> input(64u << 10);
-    std::size_t pos = 0, end = 0, dictOffset = 0;
-    std::uint64_t total = 0;
-    std::uint32_t crc = MZ_CRC32_INIT;
-    tinfl_status status = TINFL_STATUS_NEEDS_MORE_INPUT;
-    for (;;) {
-        if (cancel.load()) {
-            cleanup();
-            return GzipDecodeResult::Cancelled;
-        }
-        if (pos == end) {
-            std::size_t got = 0;
-            if (reader.Remaining() > 0) {
-                if (!reader.ReadChunk(input.data(), input.size(), got)) {
-                    cleanup();
-                    return GzipDecodeResult::Io;
-                }
-            }
-            pos = 0;
-            end = got;
-        }
-        if (end == 0 && status != TINFL_STATUS_HAS_MORE_OUTPUT) {
-            cleanup();
-            return GzipDecodeResult::Invalid;
-        }
-        std::size_t inBytes = end - pos;
-        std::size_t outBytes = TINFL_LZ_DICT_SIZE - dictOffset;
-        const mz_uint32 inflateFlags = reader.Remaining() > 0 ? TINFL_FLAG_HAS_MORE_INPUT : 0;
-        const std::size_t offeredInput = inBytes;
-        status = tinfl_decompress(&decompressor, input.data() + pos, &inBytes, dictionary.data(),
-                                 dictionary.data() + dictOffset, &outBytes, inflateFlags);
-        pos += inBytes;
-        if (outBytes > 0) {
-            if (total > expectedSize || outBytes > expectedSize - total) {
-                cleanup();
-                return GzipDecodeResult::Size;
-            }
-            DWORD written = 0;
-            if (!WriteFile(out, dictionary.data() + dictOffset, static_cast<DWORD>(outBytes), &written, nullptr) ||
-                written != outBytes) {
-                cleanup();
-                return GzipDecodeResult::Io;
-            }
-            crc = static_cast<std::uint32_t>(
-                mz_crc32(crc, dictionary.data() + dictOffset, outBytes));
-            total += outBytes;
-            dictOffset = (dictOffset + outBytes) & (TINFL_LZ_DICT_SIZE - 1);
-        }
-        if (status == TINFL_STATUS_DONE) break;
-        if (status < 0) {
-            cleanup();
-            return GzipDecodeResult::Invalid;
-        }
-        if (status == TINFL_STATUS_NEEDS_MORE_INPUT) {
-            if (pos == end && reader.Remaining() == 0) {
-                cleanup();
-                return GzipDecodeResult::Invalid;
-            }
-            if (inBytes == 0 && outBytes == 0 && offeredInput > 0) {
-                cleanup();
-                return GzipDecodeResult::Invalid;
-            }
-            continue;
-        }
-        if (status == TINFL_STATUS_HAS_MORE_OUTPUT) continue;
-        cleanup();
-        return GzipDecodeResult::Invalid;
-    }
-
-    unsigned char trailer[8];
-    std::size_t trailerGot = 0;
-    const std::size_t buffered = end - pos;
-    if (buffered > 0) {
-        const std::size_t take = (std::min)(buffered, sizeof trailer);
-        std::memcpy(trailer, input.data() + pos, take);
-        pos += take;
-        trailerGot = take;
-    }
-    if (trailerGot < sizeof trailer) {
-        if (!reader.ReadExact(trailer + trailerGot, sizeof trailer - trailerGot)) {
-            cleanup();
-            return GzipDecodeResult::Invalid;
-        }
-    }
-    if (pos != end || reader.Remaining() != 0) {  // trailing data after the single member
-        cleanup();
-        return GzipDecodeResult::Invalid;
-    }
-    const auto readLe32 = [](const unsigned char* bytes) {
-        return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) |
-               (static_cast<std::uint32_t>(bytes[2]) << 16) | (static_cast<std::uint32_t>(bytes[3]) << 24);
-    };
-    if (readLe32(trailer) != crc ||
-        total > 0xFFFFFFFFull || readLe32(trailer + 4) != static_cast<std::uint32_t>(total)) {
-        cleanup();
-        return GzipDecodeResult::Invalid;
-    }
-    if (total != expectedSize) {
-        cleanup();
-        return GzipDecodeResult::Size;
-    }
-    if (!FlushFileBuffers(out)) {
-        cleanup();
-        return GzipDecodeResult::Io;
-    }
-    cleanup();
-    return GzipDecodeResult::Ok;
-}
-
 // Downloads one repair asset to `part`, reporting the same kind of progress phases as an install.
 // The caller deletes `part` on every failure; a size mismatch and a hash mismatch are distinct
 // codes because a repair pack is checked by identity, not by HTTP success.
@@ -769,47 +565,37 @@ bool DownloadRepair(const RepairEntry& entry, const std::wstring& part, const st
     // The official CDN occasionally serves a gzip-wrapped manifest file without a
     // Content-Encoding header. Only manifest repair URLs are inspected; every other repair
     // asset is treated as raw bytes.
-    if (IsGzipManifestRepairUrl(entry.url)) {
-        unsigned char magic[2] = {};
-        DWORD magicRead = 0;
-        HANDLE probe = CreateFileW(part.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        const bool gzipMagic = probe != INVALID_HANDLE_VALUE &&
-                               ReadFile(probe, magic, sizeof magic, &magicRead, nullptr) && magicRead == sizeof magic &&
-                               magic[0] == 0x1f && magic[1] == 0x8b;
-        if (probe != INVALID_HANDLE_VALUE) CloseHandle(probe);
-        if (gzipMagic) {
-            const std::wstring decoded = part + L".decoded";
+    if (IsGzipManifestRepairUrl(entry.url) && HasGzipMagic(part)) {
+        const std::wstring decoded = part + L".decoded";
+        RemoveFile(decoded);
+        const GzipDecodeResult decodedResult = DecodeGzipManifestFile(part, decoded, entry.size, cancel);
+        if (decodedResult == GzipDecodeResult::Cancelled) {
+            RemoveFile(part);
             RemoveFile(decoded);
-            const GzipDecodeResult decodedResult = DecodeGzipManifestFile(part, decoded, entry.size, cancel);
-            if (decodedResult == GzipDecodeResult::Cancelled) {
-                RemoveFile(part);
-                RemoveFile(decoded);
-                code.clear();
-                message = msg::RepairCancelled();
-                return false;
-            }
-            if (decodedResult == GzipDecodeResult::Size) {
-                RemoveFile(part);
-                RemoveFile(decoded);
-                code = "E_REPAIR_SIZE";
-                message = msg::RepairSize(name);
-                return false;
-            }
-            if (decodedResult != GzipDecodeResult::Ok) {
-                RemoveFile(part);
-                RemoveFile(decoded);
-                code = "E_REPAIR_DOWNLOAD";
-                message = msg::RepairDownload(name);
-                return false;
-            }
-            if (!MoveFileExW(decoded.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                RemoveFile(part);
-                RemoveFile(decoded);
-                code = "E_REPAIR_DOWNLOAD";
-                message = msg::RepairDownload(name);
-                return false;
-            }
+            code.clear();
+            message = msg::RepairCancelled();
+            return false;
+        }
+        if (decodedResult == GzipDecodeResult::Size) {
+            RemoveFile(part);
+            RemoveFile(decoded);
+            code = "E_REPAIR_SIZE";
+            message = msg::RepairSize(name);
+            return false;
+        }
+        if (decodedResult != GzipDecodeResult::Ok) {
+            RemoveFile(part);
+            RemoveFile(decoded);
+            code = "E_REPAIR_DOWNLOAD";
+            message = msg::RepairDownload(name);
+            return false;
+        }
+        if (!MoveFileExW(decoded.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            RemoveFile(part);
+            RemoveFile(decoded);
+            code = "E_REPAIR_DOWNLOAD";
+            message = msg::RepairDownload(name);
+            return false;
         }
     }
     if (FileSize(part) != entry.size) {
@@ -1023,16 +809,17 @@ bool Rollback(const InstallState& state, const std::wstring& stateRoot, const st
     }
     if (!restored.empty()) {
         std::string error;
-        RemoveOriginals(stateRoot, restored, error);
+        RemoveOriginals(stateRoot, restored, error, state.resourceRevision);
     }
     if (!journalDir.empty() && complete) DeleteTree(journalDir);
     return complete;
 }
 
-void RemoveCreatedBackups(const std::wstring& stateRoot, const std::vector<std::wstring>& paths, const std::vector<std::string>& targets) {
+void RemoveCreatedBackups(const std::wstring& stateRoot, const std::vector<std::wstring>& paths, const std::vector<std::string>& targets,
+                          std::string_view revision) {
     for (const std::wstring& path : paths) RemoveFile(path);
     std::string error;
-    RemoveOriginals(stateRoot, targets, error);
+    RemoveOriginals(stateRoot, targets, error, revision);
 }
 
 class GameLock {
@@ -1201,14 +988,17 @@ std::wstring JournalDir(const std::wstring& backupsRoot) { return JournalName(ba
 
 bool HasInstallState(const std::wstring& stateRoot) { return FileExists(InstallStatePath(stateRoot)); }
 
-bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::wstring* installedAt) {
+bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::wstring* installedAt,
+                      std::string* revision) {
     version.clear();
+    if (revision) revision->clear();
     if (!HasInstallState(stateRoot)) return false;
     InstallState state;
     std::string status, error;
     if (!ReadStateFile(InstallStatePath(stateRoot), state, status, error, stateRoot)) return false;
     version = state.patchVersion;
     if (installedAt) *installedAt = Widen(state.installedAt);
+    if (revision) *revision = state.resourceRevision;
     return true;
 }
 
@@ -1488,6 +1278,24 @@ bool FindLocalOriginal(const InstallPlan& plan, const ResolvedFile& file, const 
         std::wstring cand;
         std::string relErr;
         if (ResolveOriginalsRelative(stateRoot, entry.stored, cand, relErr) &&
+            BackupMatches(cand, file.beforeSize, file.beforeSha256)) {
+            outSource = cand;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FindExistingOriginalForFile(const InstallPlan& plan, const ResolvedFile& file, const std::wstring& stateRoot,
+                                 const std::vector<OriginalEntry>& originalsIndex, bool haveExisting,
+                                 const InstallState& existing, std::wstring& outSource) {
+    if (FindLocalOriginal(plan, file, stateRoot, originalsIndex, outSource)) return true;
+    if (!haveExisting) return false;
+    for (const ResolvedFile& entry : existing.files) {
+        if (_stricmp(entry.target.c_str(), file.target.c_str()) != 0 || entry.backupRel.empty()) continue;
+        std::wstring cand;
+        std::string relErr;
+        if (ResolveOriginalsRelative(stateRoot, entry.backupRel, cand, relErr) &&
             BackupMatches(cand, file.beforeSize, file.beforeSha256)) {
             outSource = cand;
             return true;
@@ -1958,6 +1766,8 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     state.installedAt = IsoTimestamp();
     state.files = plan.files;
     state.previous = previous;
+    std::vector<OriginalEntry> originalsIndex;
+    ReadOriginalsIndex(stateRoot, originalsIndex);
     for (std::size_t i = 0; i < state.files.size(); ++i) {
         ResolvedFile& file = state.files[i];
         file.skipped = i < states.size() && states[i] == TargetState::After;
@@ -1966,11 +1776,36 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         if (file.skipped) {
             // The file is already this patch's output. Keep the existing vanilla original when it
             // is there; never copy the patched file into a backup slot as if it were the original.
-            if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, slotError) ||
-                !BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+            if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, slotError)) {
                 file.backupPath.clear();
                 file.backupRel.clear();
                 continue;
+            }
+            if (!BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                std::wstring existingSource;
+                std::string adoptError;
+                if (!FindExistingOriginalForFile(plan, file, stateRoot, originalsIndex, haveExisting, existing, existingSource) ||
+                    !CopyFileAtomic(existingSource, slot, adoptError) ||
+                    !BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                    file.backupPath.clear();
+                    file.backupRel.clear();
+                    continue;
+                }
+                std::string relative;
+                if (OriginalsRelative(plan.resourceRevision, file.target, relative, adoptError)) {
+                    OriginalEntry adopted;
+                    adopted.target = file.target;
+                    adopted.stored = relative;
+                    adopted.beforeSha256 = file.beforeSha256;
+                    adopted.beforeSize = file.beforeSize;
+                    adopted.revision = plan.resourceRevision;
+                    adopted.patchVersion = plan.patchVersion;
+                    adopted.storedAt = IsoTimestamp();
+                    adopted.origin = "adopted";
+                    std::string indexError;
+                    if (!UpsertOriginal(stateRoot, adopted, indexError))
+                        LogWarn(L"не удалось записать index.json: " + Widen(indexError));
+                }
             }
             file.backupPath = slot;
             file.backupRel.clear();
@@ -1997,7 +1832,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     std::vector<std::wstring> createdBackups;
     std::vector<std::string> createdTargets;
     auto discardCreated = [&] {
-        RemoveCreatedBackups(stateRoot, createdBackups, createdTargets);
+        RemoveCreatedBackups(stateRoot, createdBackups, createdTargets, plan.resourceRevision);
         createdBackups.clear();
         createdTargets.clear();
     };
@@ -2015,7 +1850,18 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         } else {
             bool created = false;
             std::string backupError;
-            if (!BackupOnce(file.targetPath, file.backupPath, created, backupError)) {
+            std::wstring existingSource;
+            if (FindExistingOriginalForFile(plan, file, stateRoot, originalsIndex, haveExisting, existing, existingSource)) {
+                if (!CopyFileAtomic(existingSource, file.backupPath, backupError)) {
+                    bool complete = false;
+                    std::vector<std::wstring> failed;
+                    Rollback(state, stateRoot, journalDir, complete, failed);
+                    discardCreated();
+                    return fail("E_BACKUP_CREATE", L"Не удалось сохранить резервную копию " + BaseName(file.targetPath) + L": " + Widen(backupError));
+                }
+                created = true;
+                file.backupReused = true;
+            } else if (!BackupOnce(file.targetPath, file.backupPath, created, backupError)) {
                 bool complete = false;
                 std::vector<std::wstring> failed;
                 Rollback(state, stateRoot, journalDir, complete, failed);
@@ -2123,6 +1969,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
             keep.push_back(carriedSnapshot);
         PruneSnapshots(stateRoot, keep);
     }
+    PruneOriginalsCache(stateRoot, plan.resourceRevision);
     report.installed = static_cast<int>(state.files.size());
     message = msg::Installed(Widen(plan.patchVersion), Widen(state.installedAt));
     LogInfo(L"перевод установлен: " + Widen(plan.patchVersion) + L", файлов: " + std::to_wstring(report.installed));
@@ -2271,7 +2118,7 @@ bool RepairFile(const InstallPlan& plan, const ResolvedFile& file, const std::ws
         if (!hadValidSlot) {
             RemoveFile(slot);
             std::string removeError;
-            RemoveOriginals(stateRoot, {file.target}, removeError);
+            RemoveOriginals(stateRoot, {file.target}, removeError, plan.resourceRevision);
         }
         if (code) *code = "E_REPAIR_WRITE";
         message = msg::RepairWrite(name) + L" " + Widen(replaceError);
@@ -2578,6 +2425,9 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
         return false;
     }
     RemoveFile(path);
+    // Keep verified .apbak files in originals\<rev>\ and their index entries for zero-download CDN
+    // updates and fast re-installs; prune only stale extra revisions beyond cache limits.
+    PruneOriginalsCache(stateRoot, state.resourceRevision);
     if (code) code->clear();
     message = msg::FromUtf8(msg::kRestored);
     LogInfo(L"оригинал возвращён, патч: " + Widen(state.patchVersion));
@@ -2869,8 +2719,11 @@ int MigrateOriginals(const std::wstring& gameDir, const std::wstring& stateRoot)
     ReadOriginalsIndex(stateRoot, index);
     auto indexed = [&](const std::string& target) {
         const std::string lower = LowerAscii(target);
+        const std::string rev = LowerAscii(state.resourceRevision);
         return std::any_of(index.begin(), index.end(),
-                           [&](const OriginalEntry& entry) { return LowerAscii(entry.target) == lower; });
+                           [&](const OriginalEntry& entry) {
+                               return LowerAscii(entry.target) == lower && LowerAscii(entry.revision) == rev;
+                           });
     };
     int migrated = 0;
     for (const ResolvedFile& file : state.files) {

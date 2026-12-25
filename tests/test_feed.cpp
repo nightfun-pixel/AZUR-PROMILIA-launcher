@@ -80,11 +80,12 @@ void RunFeedTests() {
         CHECK(check.patchManifest.patch.files.size() == 5);
         CHECK(check.patchManifest.patch.repair.empty());
         const std::vector<loopback::Request> requests = server.Requests();
-        CHECK(requests.size() == 3);
-        if (requests.size() == 3) {
+        CHECK(requests.size() == 4);
+        if (requests.size() == 4) {
             CHECK(requests[0].Path() == "/latest/download/manifest.json");
             CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
             CHECK(requests[2].Path() == "/latest/download/manifest-3273853.json");
+            CHECK(requests[3].Path() == "/latest/download/feed-index.json");
         }
     }
     {
@@ -113,11 +114,12 @@ void RunFeedTests() {
         CHECK(check.patchManifest.patch.files.size() == 5);
         CHECK(check.patchManifest.patch.repair.empty());
         const std::vector<loopback::Request> requests = server.Requests();
-        CHECK(requests.size() == 3);
-        if (requests.size() == 3) {
+        CHECK(requests.size() == 4);
+        if (requests.size() == 4) {
             CHECK(requests[0].Path() == "/latest/download/manifest.json");
             CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
             CHECK(requests[2].Path() == "/latest/download/manifest-3273853.json");
+            CHECK(requests[3].Path() == "/latest/download/feed-index.json");
         }
     }
     {
@@ -178,9 +180,9 @@ void RunFeedTests() {
             std::string why;
             CHECK(blueward::IsAllowedRepairUrl(repair.url, why));
         }
-        CHECK(server.Count() == 2);
+        CHECK(server.Count() == 3);
         const std::vector<loopback::Request> requests = server.Requests();
-        if (requests.size() == 2) CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+        if (requests.size() == 3) CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
         deltaFixture.manifest.launcher.version = "0.2.1";
         auto cdnBody = testgame::SerializeManifest(deltaFixture.manifest);
         loopback::Server cdnFeed([&](const loopback::Request& request) {
@@ -294,10 +296,11 @@ void RunFeedTests() {
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
         CHECK(check.patchManifest.patch.files.size() == 5);
         const std::vector<loopback::Request> requests = server.Requests();
-        CHECK(requests.size() == 2);
-        if (requests.size() == 2) {
+        CHECK(requests.size() == 3);
+        if (requests.size() == 3) {
             CHECK(requests[0].Path() == "/latest/download/manifest.json");
             CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+            CHECK(requests[2].Path() == "/latest/download/feed-index.json");
         }
     }
     {
@@ -325,7 +328,7 @@ void RunFeedTests() {
         CHECK(check.patchManifest.schema == 2);
         CHECK(check.patchManifest.patch.delta);
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
-        CHECK(server.Count() == 2);
+        CHECK(server.Count() == 3);
     }
     {
         // A server error is not mistaken for the no-patch state, and no fallback is attempted.
@@ -390,6 +393,23 @@ void RunFeedTests() {
             blueward::FetchFeed(http, "36000000", check, error, server.Url("/latest/download/manifest.json"));
         CHECK(sNewer == blueward::FeedStatus::NoPatch);
         CHECK(!check.gameOutdated);
+        CHECK(check.latestAvailableRevision == "35381908");
+
+        // Even when a translation patch IS available for the current revision, feed-index.json
+        // must still be probed so outdated clients are notified.
+        loopback::Server availServer([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == "/latest/download/manifest.json") reply.body = latestBody;
+            else if (request.Path() == "/latest/download/manifest-3273853.json") reply.body = patchBody;
+            else if (request.Path() == "/latest/download/feed-index.json")
+                reply.body = R"({"schema":1,"latest_revision":"35381908"})";
+            else reply.status = 404;
+            return reply;
+        });
+        const blueward::FeedStatus sAvailOutdated =
+            blueward::FetchFeed(http, "3273853", check, error, availServer.Url("/latest/download/manifest.json"));
+        CHECK(sAvailOutdated == blueward::FeedStatus::Available);
+        CHECK(check.gameOutdated);
         CHECK(check.latestAvailableRevision == "35381908");
     }
 }

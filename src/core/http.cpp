@@ -79,7 +79,8 @@ bool IsRedirect(int status) { return status == 301 || status == 302 || status ==
 
 // One request without following a redirect. A 3xx answer returns its Location and never touches the
 // caller's body, so only the final response is verified or written.
-HttpResult Once(const std::string& url, const std::vector<HttpHeader>& headers, const HeadersHandler& onHeaders, const BodyHandler& onBody) {
+HttpResult Once(const wchar_t* method, const std::string& url, const std::vector<HttpHeader>& headers,
+                const std::string* requestBody, const HeadersHandler& onHeaders, const BodyHandler& onBody) {
     HttpResult result;
     Cracked cracked;
     if (!Crack(url, cracked)) {
@@ -111,7 +112,7 @@ HttpResult Once(const std::string& url, const std::vector<HttpHeader>& headers, 
         Fail(result, "connect");
         return result;
     }
-    Handle request(WinHttpOpenRequest(connection.get(), L"GET", cracked.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+    Handle request(WinHttpOpenRequest(connection.get(), method, cracked.path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                       cracked.secure ? WINHTTP_FLAG_SECURE : 0));
     if (!request) {
         Fail(result, "open request");
@@ -128,7 +129,13 @@ HttpResult Once(const std::string& url, const std::vector<HttpHeader>& headers, 
     }
     WinHttpAddRequestHeaders(request.get(), L"Accept-Encoding: identity", static_cast<DWORD>(-1),
                              WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    if (!WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    LPVOID bodyPtr = WINHTTP_NO_REQUEST_DATA;
+    DWORD bodySize = 0;
+    if (requestBody && !requestBody->empty()) {
+        bodyPtr = const_cast<char*>(requestBody->data());
+        bodySize = static_cast<DWORD>(requestBody->size());
+    }
+    if (!WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, bodyPtr, bodySize, bodySize, 0) ||
         !WinHttpReceiveResponse(request.get(), nullptr)) {
         Fail(result, "send request");
         return result;
@@ -209,6 +216,7 @@ bool IsAllowedUrl(const std::string& url, std::string& why) {
     if (IsAllowedDownloadUrl(url, why)) return true;
 #ifndef BLUEWARD_LEGACY_FEED
     if (IsAllowedCdnRepairUrl(url, why)) return true;
+    if (IsAllowedGameCdnUrl(url, why)) return true;
 #endif
     return false;
 }
@@ -230,7 +238,7 @@ HttpResult WinHttpClient::Get(const std::string& url, const std::vector<HttpHead
             loop.error = "redirect loop detected at " + current;
             return loop;
         }
-        HttpResult result = Once(current, headers, onHeaders, onBody);
+        HttpResult result = Once(L"GET", current, headers, nullptr, onHeaders, onBody);
         if (!result.completed) return result;
         if (!IsRedirect(result.status)) return result;
         if (result.location.empty()) {
@@ -248,6 +256,21 @@ HttpResult WinHttpClient::Get(const std::string& url, const std::vector<HttpHead
     HttpResult exhausted;
     exhausted.error = "too many redirects";
     return exhausted;
+}
+
+HttpResult WinHttpClient::Post(const std::string& url, const std::vector<HttpHeader>& headers, const std::string& body,
+                               const HeadersHandler& onHeaders, const BodyHandler& onBody) {
+    std::string why;
+#ifndef BLUEWARD_LEGACY_FEED
+    if (!IsAllowedOfficialApiUrl(url, why)) {
+#else
+    if (!IsLoopbackUrl(url, why)) {
+#endif
+        HttpResult refused;
+        refused.error = "refusing POST " + url + ": " + why;
+        return refused;
+    }
+    return Once(L"POST", url, headers, &body, onHeaders, onBody);
 }
 
 }  // namespace blueward

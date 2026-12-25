@@ -3,7 +3,7 @@
 
 namespace blueward {
 
-inline constexpr const char* kBluewardVersion = "0.2.2";
-inline constexpr const wchar_t* kBluewardVersionW = L"0.2.2";
+inline constexpr const char* kBluewardVersion = "0.2.3";
+inline constexpr const wchar_t* kBluewardVersionW = L"0.2.3";
 
 }  // namespace blueward

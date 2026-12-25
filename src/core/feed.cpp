@@ -164,6 +164,7 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
                 error.clear();
                 if (latestUsable) {
                     out.patchManifest = std::move(latest);
+                    ProbeFeedIndex(http, latestUrl, localRevision, out);
                     out.status = FeedStatus::Available;
                     return out.status;
                 }
@@ -194,6 +195,7 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
         }
         if (patch.schema == 2) AddImplicitRepair(patch);
         out.patchManifest = std::move(patch);
+        ProbeFeedIndex(http, latestUrl, localRevision, out);
         out.status = FeedStatus::Available;
         return out.status;
     }

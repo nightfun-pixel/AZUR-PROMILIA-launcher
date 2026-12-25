@@ -22,11 +22,13 @@ std::wstring ActionDisplayTitle(Action action, Job job) {
         case Action::Recover: return L"Завершение отката";
         case Action::Launcher: return L"Перевод лаунчера Yostar";
         case Action::SelfUpdate: return L"Обновление BLUEWARD";
+        case Action::UpdateGameAndPatch: return L"Обновление игры и перевода";
         case Action::CheckFeed: return L"Проверка обновлений";
         default: break;
     }
     switch (job) {
         case Job::Updating: return L"Обновление BLUEWARD";
+        case Job::UpdatingGame: return L"Обновление игры и перевода";
         case Job::Restoring: return L"Восстановление файлов";
         case Job::Launcher: return L"Лаунчер Yostar";
         case Job::Checking: return L"Проверка обновлений";
@@ -80,6 +82,7 @@ bool JobCancellable(Job job) {
         case Job::Checking:
         case Job::Installing:
         case Job::Updating:
+        case Job::UpdatingGame:
             return true;
         default:
             return false;
@@ -99,6 +102,8 @@ std::wstring ActionStatus(Action action) {
         case Action::Play: return L"Запускаю игру…";
         case Action::RepairAndInstall: return msg::FromUtf8(msg::kRepairing);
         case Action::OpenYostar: return L"Открываю лаунчер Yostar…";
+        case Action::UpdateGameAndPatch: return L"Проверяем обновление игры…";
+        case Action::ClearOriginalsCache: return L"Очищаем кэш оригиналов…";
         case Action::None: break;
     }
     return {};
@@ -106,6 +111,7 @@ std::wstring ActionStatus(Action action) {
 
 Action ActionFromError(const std::wstring& errorCode) {
     const auto has = [&](const wchar_t* needle) { return errorCode.find(needle) != std::wstring::npos; };
+    if (has(L"GAME_UPDATE") || has(L"GAME_MAJOR_UPDATE")) return Action::UpdateGameAndPatch;
     if (has(L"LAUNCHER")) return Action::Launcher;
     if (has(L"PREVIOUS")) return Action::Previous;
     if (has(L"SELFUPDATE")) return Action::SelfUpdate;
@@ -205,8 +211,10 @@ UiModel BuildMain(const AppView& view) {
         model.title = ActionDisplayTitle(Action::None, view.job);
         model.lead = view.gameVersion.empty() ? L"" : (L"Клиент " + view.gameVersion + L" · Ревизия " + revLabel);
         model.showProgress = (view.job == Job::Checking || view.job == Job::Installing ||
-                              view.job == Job::Updating || view.job == Job::Restoring || view.job == Job::Launcher);
-        model.showStages = (view.job == Job::Checking || view.job == Job::Installing || view.job == Job::Updating);
+                              view.job == Job::Updating || view.job == Job::UpdatingGame ||
+                              view.job == Job::Restoring || view.job == Job::Launcher);
+        model.showStages = (view.job == Job::Checking || view.job == Job::Installing ||
+                            view.job == Job::Updating || view.job == Job::UpdatingGame);
         model.stageIndex = std::clamp(view.stageIndex, 0, 3);
         model.indeterminate = view.indeterminate || (view.job == Job::Restoring || view.job == Job::Launcher);
         model.progress = std::clamp(view.progress, 0.0, 1.0);
@@ -258,11 +266,11 @@ UiModel BuildMain(const AppView& view) {
         model.title = L"Скачайте ресурсы\nв игре";
         model.lead = msg::FromUtf8(msg::kResourcesPending);
     } else if (view.gameOutdated) {
-        model.title = L"Обновите игру\nчерез Yostar";
+        model.title = L"Доступно обновление\nигры";
         const std::wstring targetRev =
             view.latestAvailableRevision.empty() ? L"актуальную" : view.latestAvailableRevision;
-        model.lead = L"У вас ревизия " + revLabel + L", а перевод вышел для " + targetRev +
-                     L". BLUEWARD не качает обновления игры — запустите Yostar и обновите клиент.";
+        model.lead = L"У вас ревизия " + revLabel + L", а доступна " + targetRev +
+                     L". BLUEWARD может обновить игру с официального CDN и сразу поставить перевод.";
     } else {
         model.title = L"Azur Promilia\nна русском";
         if (view.noPatch) {
@@ -299,7 +307,14 @@ UiModel BuildMain(const AppView& view) {
         model.buttons.push_back({L"pick", L"Выбрать папку игры", true, true});
     } else if (view.errorCode == L"E_VERSION_BEFORE_REPAIRABLE") {
         model.buttons.push_back({L"repair_install", L"Восстановить и установить", true, true});
-    } else if (view.gameOutdated || (view.localState == LocalState::NeedsGameUpdate && !view.resourcesDownloaded)) {
+    } else if (view.gameOutdated) {
+        const bool canUpdate = view.hasGame && !view.gameRunning && !view.yostarRunning;
+        model.buttons.push_back({L"update_game", L"Обновить игру и перевод", true, canUpdate});
+        if (view.launcherFound) {
+            model.buttons.push_back({L"yostar", L"Открыть Yostar", false, true});
+        }
+        model.buttons.push_back({L"check", L"Проверить снова", false, true});
+    } else if (view.localState == LocalState::NeedsGameUpdate && !view.resourcesDownloaded) {
         if (view.launcherFound) {
             model.buttons.push_back({L"yostar", L"Открыть Yostar", true, true});
             model.buttons.push_back({L"check", L"Проверить снова", false, true});
@@ -464,6 +479,11 @@ UiModel BuildSettings(const AppView& view) {
                           view.video ? L"Выключить" : L"Включить", !busy});
     model.rows.push_back({L"toggle", L"Обновления", view.checkUpdates ? L"Проверять при запуске" : L"Вручную", false,
                           L"toggles", view.checkUpdates ? L"Отключить" : L"Включить", !busy});
+    const std::wstring cacheText = view.originalsCacheCount > 0
+                                       ? (std::to_wstring(view.originalsCacheCount) + L" файлов · " +
+                                          FormatBytes(view.originalsCacheBytes))
+                                       : L"Пусто";
+    model.rows.push_back({L"text", L"Кэш оригиналов", cacheText, false, L"clear_cache", L"Очистить кэш", !busy});
     model.rows.push_back({L"link", L"Telegram", tgDisplay, true, L"telegram", L"Открыть", true});
     model.rows.push_back({L"about", L"Версия",
                           model.subtitle + (view.launcherUpdate ? L" · доступно " + view.latestLauncher : L" · последняя версия"),

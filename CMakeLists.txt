@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Blueward VERSION 0.2.2 LANGUAGES C CXX)
+project(Blueward VERSION 0.2.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -97,7 +97,9 @@ add_library(blueward_core STATIC
   src/core/errors.cpp
   src/core/feed.cpp
   src/core/fileio.cpp
+  src/core/game_updater.cpp
   src/core/gamepath.cpp
+  src/core/gzip.cpp
   src/core/http.cpp
   src/core/installer.cpp
   src/core/json.cpp
@@ -154,6 +156,7 @@ add_executable(blueward_tests
   tests/test_installer.cpp
   tests/test_repair.cpp
   tests/test_cdn_repair.cpp
+  tests/test_game_updater.cpp
   tests/test_self_update.cpp
   tests/test_single_instance.cpp
   tests/test_pages.cpp

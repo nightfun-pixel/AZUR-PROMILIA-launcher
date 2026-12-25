@@ -124,6 +124,13 @@ bool IsAllowedDownloadUrl(std::string_view url, std::string& why);
 // Used only by the local repair path.
 inline constexpr const char* kCdnRepairBaseUrl = "https://pjs-static.azurpromilia.jp/project-3/jp/windows/";
 bool IsAllowedCdnRepairUrl(std::string_view url, std::string& why);
+// Official JP version API endpoints for signed POST requests (/patch and /getcdn).
+// HTTPS only, exact host version.azurpromilia.jp, no userinfo/query/fragment/alt-port (plus loopback).
+bool IsAllowedOfficialApiUrl(std::string_view url, std::string& why);
+// Official JP game CDN for delta bundle and manifest downloads: primary pjs-static.azurpromilia.jp
+// or backup pjs-static-back.azurpromilia.jp under /project-3/jp/windows/ for [a-z0-9]+.r or
+// 0release_(default|raw_base|raw_nostreaming|raw_streaming)_package_<rev>.(bytes|hash) (plus loopback).
+bool IsAllowedGameCdnUrl(std::string_view url, std::string& why);
 // A delta BundleFiles target under AzurPromiliaJP_Data/.res/<package>/BundleFiles/<name>.r whose
 // <name> passes the CDN basename grammar. Returns false for built-in StreamingAssets targets.
 bool IsDeltaBundleTarget(std::string_view target, std::string& why);
