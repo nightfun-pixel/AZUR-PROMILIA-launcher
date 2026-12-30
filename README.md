@@ -2,9 +2,9 @@
 
 # BLUEWARD
 
-BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 600 resource files inside the game (5 to 16 in the schema 1 compatibility document, 5 to 600 in schema 2; 64 in the current 35620693 translation) with a Russian translation archive published in this repository's releases, puts the original files back on demand, and can return to the translation version it replaced. Missing or damaged game files can be restored from the official game CDN and Yostar's package CDN after size and SHA-256 checks. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
+BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 600 resource files inside the game (5 to 16 in the schema 1 compatibility document, 5 to 600 in schema 2) with a Russian translation archive published in this repository's releases, puts the original files back on demand, and can return to the translation version it replaced. Missing or damaged game files can be restored from the official game CDN and Yostar's package CDN after size and SHA-256 checks. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
 
-Product version `0.2.2`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds. The current translation revision is `35620693`; it has been checked in the game.
+Download the [latest BLUEWARD launcher](https://github.com/nightfun-pixel/AZUR-PROMILIA-launcher/releases/latest). The launcher detects the installed Japanese PC client’s resource revision from its builtin and delta manifests. See the [translation patch releases](https://github.com/nightfun-pixel/AZUR-PROMILIA-launcher/releases) for supported revisions.
 
 ## How it works
 
@@ -229,11 +229,11 @@ The background clip is official promotional media, not a fan asset. It is **not 
 
 ## Limitations
 
-- The translation is a beta. The current patch targets revision 35620693; a new game revision needs a new patch. The achievements book, PAMMY NEWS and some labels remain Japanese, and some long Russian labels may still break the layout.
+- The translation is a beta. Each new game resource revision needs a compatible patch. The achievements book, PAMMY NEWS and some labels remain Japanese, and some long Russian labels may still break the layout.
 - ACE behaviour with modified files is untested; a banned account is a real risk. Do not run the acceptance test while logged into the game.
 - The executable is unsigned; SmartScreen will warn on first run.
 - The official-launcher button is verified against launcher 1.8.1. A different build fails closed with `E_LAUNCHER_VERSION` until the pack is updated.
 - News translations are a dictionary of the published headlines; a new announcement stays Japanese until the pack is updated in a later release.
 - A source-only build omits the background clip and uses the gradient; its hash differs from the official release.
 - 0.2.0 and 0.2.1 cannot self-update and need one manual download of 0.2.2. 0.1.1 and older also need one manual download because their HTTP client cannot follow the GitHub release-assets redirect.
-- See `docs/RELEASE-0.2.2.md` for the current release note.
+- [Latest launcher release notes](https://github.com/nightfun-pixel/AZUR-PROMILIA-launcher/releases/latest).
